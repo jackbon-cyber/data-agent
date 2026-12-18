@@ -6,3 +6,5 @@ req.json
 *.log
 .idea/
 *.iml
+ui.out
+ui.err
