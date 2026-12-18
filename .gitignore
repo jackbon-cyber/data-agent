@@ -1,0 +1,8 @@
+target/
+cp.txt
+server.out
+server.err
+req.json
+*.log
+.idea/
+*.iml

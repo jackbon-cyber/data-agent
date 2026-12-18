@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数据分析工作台</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+
+<header class="masthead">
+  <h1>数据分析工作台</h1>
+  <p class="lede">每个结论都要能被复算。门禁由代码判定，复核看不见草稿。</p>
+</header>
+
+<main>
+  <section class="ask" aria-label="提问">
+    <form id="ask-form">
+      <div class="field">
+        <label for="question">问题</label>
+        <input id="question" name="question" value="有效点击率为什么下降" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="metric">指标</label>
+        <select id="metric" name="metric">
+          <option value="有效点击率">有效点击率</option>
+          <option value="不良率">不良率</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="dimension">维度</label>
+        <select id="dimension" name="dimension">
+          <option value="category">品类</option>
+          <option value="line_id">产线</option>
+          <option value="">不下钻</option>
+        </select>
+      </div>
+      <button type="submit">分析</button>
+    </form>
+  </section>
+
+  <section id="verdict-panel" class="verdict" hidden aria-live="polite">
+    <div id="stamp" class="stamp"></div>
+    <div class="verdict-body">
+      <dl class="facts">
+        <div><dt>门禁</dt><dd id="gate-state">—</dd></div>
+        <div><dt>复核</dt><dd id="review-state">—</dd></div>
+        <div><dt>可信报告</dt><dd id="trusted-state">—</dd></div>
+      </dl>
+      <ul id="reasons" class="reasons"></ul>
+      <p id="next-action" class="next-action"></p>
+    </div>
+  </section>
+
+  <section id="chart-panel" class="panel" hidden aria-label="图表">
+    <h2>结果分布</h2>
+    <div id="chart" class="chart"></div>
+  </section>
+
+  <section id="sql-panel" class="panel" hidden aria-label="SQL">
+    <h2>执行的 SQL</h2>
+    <pre id="sql"></pre>
+    <h2>口径</h2>
+    <p id="metric-expression" class="metric-line"></p>
+    <ul id="required-filters" class="filters"></ul>
+  </section>
+
+  <section id="table-panel" class="panel" hidden aria-label="结果数据">
+    <h2>结果数据</h2>
+    <table id="result-table"></table>
+  </section>
+</main>
+
+<script src="/app.js"></script>
+</body>
+</html>

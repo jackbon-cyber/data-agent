@@ -1,0 +1,79 @@
+package com.example.dataagent.web;
+
+import com.example.dataagent.gate.GateResult;
+import com.example.dataagent.gate.SqlGate;
+import com.example.dataagent.generate.AnalysisArtifact;
+import com.example.dataagent.generate.GeneratorAgent;
+import com.example.dataagent.generate.QueryExecutor;
+import com.example.dataagent.generate.QueryIntent;
+import com.example.dataagent.generate.TemplateSqlGenerator;
+import com.example.dataagent.semantic.ContextAssembler;
+import com.example.dataagent.semantic.MetricDefinition;
+import com.example.dataagent.semantic.SemanticRegistry;
+import com.example.dataagent.verify.BlindReviewInput;
+import com.example.dataagent.verify.BlindReviewer;
+import com.example.dataagent.verify.ConclusionComparator;
+import com.example.dataagent.verify.IndependentReviewer;
+import com.example.dataagent.verify.ReviewOpinion;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * 一次完整分析的编排：生成 → 门禁 → 盲审 → 比较 → 响应。
+ *
+ * <p>为什么门禁失败时仍然跑复核：使用者需要同时看到「代码怎么判」与
+ * 「独立复核怎么判」，两者一致才说明判定可信。
+ */
+public class AnalysisService {
+
+    private final SemanticRegistry registry;
+    private final QueryExecutor executor;
+    private final SqlGate gate = new SqlGate();
+    private final BlindReviewer reviewer;
+    private final ConclusionComparator comparator = new ConclusionComparator();
+
+    public AnalysisService(SemanticRegistry registry, QueryExecutor executor) {
+        this.registry = registry;
+        this.executor = executor;
+        this.reviewer = new IndependentReviewer(executor);
+    }
+
+    /**
+     * 分析一个提问。
+     *
+     * @param question 提问
+     * @param metricName 指标名；可空
+     * @param table 主表
+     * @param dimension 维度；可空
+     * @param filters 额外过滤
+     * @return 响应
+     */
+    public AnalysisResponse analyze(
+            String question, String metricName, String table, String dimension, List<String> filters) {
+        QueryIntent intent = new QueryIntent(metricName, table, dimension, filters);
+        ContextAssembler assembler = new ContextAssembler(registry);
+        GeneratorAgent generator = new GeneratorAgent(registry, new TemplateSqlGenerator(), executor);
+        AnalysisArtifact artifact = generator.generate(question, intent, assembler.assemble(question));
+
+        Optional<MetricDefinition> metric = metricName == null
+                ? Optional.empty()
+                : registry.metric(metricName);
+        GateResult gateResult = gate.check(artifact, metric.orElse(null));
+
+        BlindReviewInput input = new BlindReviewInput(
+                artifact.question(), metric.orElse(null), artifact.sql(), artifact.result());
+        ReviewOpinion opinion = comparator.compare(reviewer.review(input), artifact.draftConclusion());
+
+        return AnalysisResponse.from(
+                artifact,
+                metric.map(MetricDefinition::name).orElse(null),
+                metric.map(MetricDefinition::expression).orElse(null),
+                metric.map(MetricDefinition::requiredFilters).orElse(List.of()),
+                gateResult,
+                opinion);
+    }
+
+    public SemanticRegistry registry() {
+        return registry;
+    }
+}
