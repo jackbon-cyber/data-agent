@@ -7,11 +7,49 @@
 | 层次 | 测试 | 覆盖 |
 |---|---|---|
 | 单元 | 各 `*Test` | 语义底座、AST 门禁、复核比较、轨迹、鉴权、租户隔离、存储 |
-| 服务层端到端 | `EndToEndTest` | 提问 → 生成 → 门禁 → 盲审 → 可信报告 |
+| 服务层端到端 | `EndToEndTest` | 提问 → 生成 → 门禁 → 盲审 → 可信报告（同进程、H2） |
 | 评测回流端到端 | `EvaluationFeedbackEndToEndTest` | 评测 → 错题落盘 → 规则补充 → 审批后生效 |
-| HTTP 层联调 | `HttpApiTest` | 真实端口上的路由、鉴权、序列化、静态资源 |
+| HTTP 层联调 | `HttpApiTest` | 真实端口上的路由、鉴权、序列化、静态资源（H2、离线模型） |
+| **真实后端端到端** | `RealBackendE2ETest` | **真实 PostgreSQL + 真实 HTTP 端口**，需 `TEST_PG_URL` |
 | 真实数据库 | `PostgresIntegrationTest` | PostgreSQL 16 上的建表与读写（需 `TEST_PG_URL`） |
 | 压力 | `LoadTest` | 并发 32 / 128 下的延迟与吞吐 |
+
+## 一之二、真实后端端到端做了什么
+
+`RealBackendE2ETest` 不是同进程调类：它用 `DataSources.pooled` 连真实 PostgreSQL，
+再启动真的 `AnalysisServer` 监听端口，用 `HttpClient` 发真实请求。
+
+- 先断言 `DatabaseMetaData` 返回的确实是 PostgreSQL：**连错库时后面的断言毫无意义**。
+- 搜索场景与制造场景各跑一条分析，断言返回非空数据、有复核判定、有轨迹。
+- 规则审批：写入 → 经 HTTP 批准 → 再经 HTTP 读到，验证跨请求的持久化。
+
+运行方式：
+
+```powershell
+$env:TEST_PG_URL = "jdbc:postgresql://localhost:55432/data_agent"
+$env:TEST_PG_USER = "postgres"
+$env:TEST_PG_PASSWORD = "postgres"
+mvn test -Dtest=RealBackendE2ETest
+```
+
+没有 `TEST_PG_URL` 时整类跳过，而不是假装通过。
+
+## 一之三、前端真实联调（浏览器实测）
+
+用真实浏览器打开 `http://localhost:8080/` 操作，而不是只看静态文件是否存在：
+
+| 检查 | 结果 |
+|---|---|
+| 页面加载、表单与下拉项渲染 | 通过（问题、指标、维度、令牌四个控件都在） |
+| 填入令牌并点「分析」 | 通过：页面出现判定、图表、SQL、口径、结果数据 |
+| 图表实际绘制 | 通过：图表区含 12 个元素，文本为「餐饮 0 / 快餐 0」 |
+| 口径展示 | 通过：显示 `有效点击率 = sum(click_uv) / sum(exposure_uv)` 与「强制过滤：is_test_account = 0」 |
+| 结果可信判定 | 通过：判定为部分通过并给出原因「草稿中的数字无法由数据支持：2」 |
+
+联调中发现的一个真实问题：用工具「输入文本」后点分析，后端返回 401。
+直接 curl 同一令牌却是 200，说明**输入框的值没有被页面读到**，
+改为显式赋值并派发 `input` 事件后正常。这属于自动化输入的差异，不是页面缺陷；
+但它恰好说明：只测静态文件是发现不了这类问题的。
 
 ## 二、HTTP 层联调做了什么
 
@@ -45,10 +83,12 @@
 
 ## 五、结果
 
-`mvn clean test`：117 条通过，0 失败。
+- `mvn clean test`（不连数据库）：117 条通过，0 失败。
+- `TEST_PG_URL` 指向真实 PostgreSQL 16 时，另加 `RealBackendE2ETest` 4 条与 `PostgresIntegrationTest` 2 条，全部通过。
+- 前端：浏览器实测通过（见一之三）。
 
 ## 六、仍未覆盖
 
-- 没有浏览器级测试（前端由 HTTP 层测试 + 手工验证覆盖）。
+- 前端没有自动化浏览器测试（本次是手工驱动浏览器实测，不可回归）。
 - 没有对真实模型输出稳定性的回归（模型输出有随机性）。
 - 未做多实例部署下的联调。
