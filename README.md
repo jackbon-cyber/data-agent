@@ -38,7 +38,7 @@ $env:JAVA_HOME = "F:\tools\jdk21\jdk-21.0.13+9"
 $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 ```
 
-运行全部测试：
+运行全部测试（使用 H2 内存库，无需外部数据库）：
 
 ```powershell
 mvn test
@@ -47,15 +47,43 @@ mvn test
 启动工作台（前端 + API）：
 
 ```powershell
+$env:API_TOKEN = "your-token"
+$env:LLM_BASE_URL = "https://.../compatible-mode/v1"
+$env:LLM_API_KEY = "sk-..."
 mvn dependency:build-classpath -Dmdep.outputFile=cp.txt
 java -cp "target/classes;$(Get-Content cp.txt)" com.example.dataagent.web.AnalysisServer
 ```
 
 打开 <http://localhost:8080>。
 
+未设置模型变量时自动退回离线实现（模板生成 + 重跑比对），界面与测试仍可运行。
+
+## 数据库
+
+默认 H2（演示与测试）。生产请用 PostgreSQL 或 MySQL：
+
+```powershell
+$env:DB_KIND = "POSTGRESQL"
+$env:DB_URL = "jdbc:postgresql://localhost:5432/data_agent"
+$env:DB_USER = "postgres"
+$env:DB_PASSWORD = "..."
+```
+
+H2 适合测试与演示，不适合作为生产持久化：它是进程内、单写者的。
+真实数据库上的验证由 `PostgresIntegrationTest` 完成（需 `TEST_PG_URL`）。
+
+## 基线评测
+
+```powershell
+java -cp "target/classes;$(Get-Content cp.txt)" com.example.dataagent.eval.BaselineRunner
+```
+
+报告写入 `target/eval/baseline.json`；失败用例自动回流到 `target/eval/feedback`，
+并生成**待审批**的规则补充（不会自动生效）。
+
 ## 接口
 
-`POST /api/analyze`
+`POST /api/analyze`，需 `Authorization: Bearer <API_TOKEN>`。
 
 ```json
 {

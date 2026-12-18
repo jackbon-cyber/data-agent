@@ -6,6 +6,7 @@ import com.example.dataagent.generate.AnalysisArtifact;
 import com.example.dataagent.generate.GeneratorAgent;
 import com.example.dataagent.generate.QueryExecutor;
 import com.example.dataagent.generate.QueryIntent;
+import com.example.dataagent.generate.SqlGenerator;
 import com.example.dataagent.generate.TemplateSqlGenerator;
 import com.example.dataagent.semantic.ContextAssembler;
 import com.example.dataagent.semantic.MetricDefinition;
@@ -31,11 +32,26 @@ public class AnalysisService {
     private final SqlGate gate = new SqlGate();
     private final BlindReviewer reviewer;
     private final ConclusionComparator comparator = new ConclusionComparator();
+    private SqlGenerator sqlGenerator = new TemplateSqlGenerator();
 
-    public AnalysisService(SemanticRegistry registry, QueryExecutor executor) {
+    public AnalysisService(SemanticRegistry registry, QueryExecutor executor, BlindReviewer reviewer) {
         this.registry = registry;
         this.executor = executor;
-        this.reviewer = new IndependentReviewer(executor);
+        this.reviewer = reviewer;
+    }
+
+    /** 使用确定性复核者的简写。 */
+    public AnalysisService(SemanticRegistry registry, QueryExecutor executor) {
+        this(registry, executor, new IndependentReviewer(executor));
+    }
+
+    /**
+     * 设置 SQL 生成器。
+     *
+     * @param sqlGenerator 生成器
+     */
+    public void useGenerator(SqlGenerator sqlGenerator) {
+        this.sqlGenerator = sqlGenerator;
     }
 
     /**
@@ -50,9 +66,10 @@ public class AnalysisService {
      */
     public AnalysisResponse analyze(
             String question, String metricName, String table, String dimension, List<String> filters) {
-        QueryIntent intent = new QueryIntent(metricName, table, dimension, filters);
+        QueryIntent intent = new QueryIntent(
+                metricName, table, dimension, filters, registry.columns(table));
         ContextAssembler assembler = new ContextAssembler(registry);
-        GeneratorAgent generator = new GeneratorAgent(registry, new TemplateSqlGenerator(), executor);
+        GeneratorAgent generator = new GeneratorAgent(registry, sqlGenerator, executor);
         AnalysisArtifact artifact = generator.generate(question, intent, assembler.assemble(question));
 
         Optional<MetricDefinition> metric = metricName == null

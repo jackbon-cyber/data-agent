@@ -1,11 +1,7 @@
 package com.example.dataagent.web;
 
-import com.example.dataagent.demo.DemoData;
-import com.example.dataagent.generate.QueryExecutor;
-import com.example.dataagent.semantic.MetricDefinition;
-import com.example.dataagent.semantic.SemanticRegistry;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -16,54 +12,73 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
 
 /**
- * HTTP 入口：提供分析接口与静态前端。
+ * HTTP 入口：分析接口（需鉴权）与静态前端。
  *
  * <p>为什么不用 Spring：本项目的重点是门禁与复核的判定逻辑，
  * 引入框架只会让依赖变重、启动变慢，判定本身并不需要它。
  */
 public final class AnalysisServer {
 
-    private static final int PORT = 8080;
-    private static final String STATIC_ROOT = "src/main/resources/static";
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String STATIC_ROOT = "src/main/resources/static";
 
-    private AnalysisServer() {
+    private final AnalysisService service;
+    private final ApiAuth auth;
+    private final int port;
+
+    /**
+     * 构造服务。
+     *
+     * @param service 分析服务
+     * @param auth 鉴权
+     * @param port 端口
+     */
+    public AnalysisServer(AnalysisService service, ApiAuth auth, int port) {
+        this.service = service;
+        this.auth = auth;
+        this.port = port;
+    }
+    /**
+     * 启动。
+     *
+     * @throws IOException 端口不可用
+     */
+    public void start() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
+        server.createContext("/api/analyze", this::handleAnalyze);
+        server.createContext("/api/ontology", this::handleOntology);
+        server.createContext("/", this::handleStatic);
+        server.setExecutor(Executors.newFixedThreadPool(8));
+        server.start();
+        System.out.println("data-agent 已启动：http://localhost:" + port);
     }
 
     /**
-     * 启动服务。
+     * 命令行入口。
      *
      * @param args 忽略
      * @throws IOException 启动失败
      */
     public static void main(String[] args) throws IOException {
-        SemanticRegistry registry = new SemanticRegistry();
-        registry.registerObject("search_event", "搜索曝光与点击事件");
-        registry.registerObject("line_output", "产线每日产出");
-        registry.registerMetric(new MetricDefinition(
-                "有效点击率", "sum(click_uv) / sum(exposure_uv)",
-                List.of("is_test_account = 0"), List.of("category")));
-        registry.registerMetric(new MetricDefinition(
-                "不良率", "sum(defect_qty) / (sum(good_qty) + sum(defect_qty))",
-                List.of(), List.of("line_id")));
-
-        AnalysisService service = new AnalysisService(registry, new QueryExecutor(DemoData.create()));
-        HttpServer server = HttpServer.create(new InetSocketAddress(PORT), 0);
-
-        server.createContext("/api/analyze", exchange -> handleAnalyze(exchange, service));
-        server.createContext("/api/ontology", exchange -> handleOntology(exchange, registry));
-        server.createContext("/", exchange -> handleStatic(exchange));
-
-        server.setExecutor(java.util.concurrent.Executors.newFixedThreadPool(4));
-        server.start();
-        System.out.println("data-agent 已启动：http://localhost:" + PORT);
+        Wiring.Runtime runtime = Wiring.create();
+        AnalysisService service = new AnalysisService(runtime.registry(), runtime.executor(), runtime.reviewer());
+        service.useGenerator(runtime.sqlGenerator());
+        String token = System.getenv().getOrDefault("API_TOKEN", "dev-token");
+        System.out.println("模型：" + runtime.modelLabel());
+        new AnalysisServer(service, new ApiAuth(token), 8080).start();
     }
 
-    private static void handleAnalyze(HttpExchange exchange, AnalysisService service) throws IOException {
+    private void handleAnalyze(HttpExchange exchange) throws IOException {
+        if (!auth.isAuthorized(exchange.getRequestHeaders().getFirst("Authorization"))) {
+            sendJson(exchange, 401, Map.of("error", "未授权"));
+            return;
+        }
         if (!"POST".equals(exchange.getRequestMethod())) {
-            sendJson(exchange, 405, MAPPER.writeValueAsString(java.util.Map.of("error", "只接受 POST")));
+            sendJson(exchange, 405, Map.of("error", "只接受 POST"));
             return;
         }
         JsonNode body = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
@@ -71,38 +86,35 @@ public final class AnalysisServer {
         if (body.has("filters") && body.get("filters").isArray()) {
             body.get("filters").forEach(node -> filters.add(node.asText()));
         }
-        String table = body.path("table").asText("search_event");
-        if (body.path("metric").asText("").equals("不良率")) {
-            table = "line_output";
-        }
-        AnalysisResponse response;
+        String metric = body.hasNonNull("metric") ? body.get("metric").asText() : null;
+        String table = body.path("table").asText(com.example.dataagent.demo.DemoOntology.tableOf(metric));
         try {
-            response = service.analyze(
+            AnalysisResponse response = service.analyze(
                     body.path("question").asText(""),
-                    body.hasNonNull("metric") ? body.get("metric").asText() : null,
+                    metric,
                     table,
                     body.hasNonNull("dimension") ? body.get("dimension").asText() : null,
                     filters);
+            sendJson(exchange, 200, response);
         } catch (IllegalArgumentException e) {
             // 明确告诉调用方哪里不对，而不是抛 500 让它去猜。
-            sendJson(exchange, 400,
-                    MAPPER.writeValueAsString(java.util.Map.of("error", String.valueOf(e.getMessage()))));
-            return;
+            sendJson(exchange, 400, Map.of("error", String.valueOf(e.getMessage())));
         }
-        sendJson(exchange, 200, MAPPER.writeValueAsString(response));
     }
 
-    private static void handleOntology(HttpExchange exchange, SemanticRegistry registry) throws IOException {
-        sendJson(exchange, 200, MAPPER.writeValueAsString(registry.metricNames()));
+    private void handleOntology(HttpExchange exchange) throws IOException {
+        sendJson(exchange, 200, service.registry().metricNames());
     }
 
-    private static void handleStatic(HttpExchange exchange) throws IOException {
+    private void handleStatic(HttpExchange exchange) throws IOException {
         String path = exchange.getRequestURI().getPath();
         if (path.equals("/")) {
             path = "/index.html";
         }
-        Path file = Path.of(STATIC_ROOT, path).normalize();
-        if (!file.startsWith(Path.of(STATIC_ROOT).normalize()) || !Files.exists(file)) {
+        Path root = Path.of(STATIC_ROOT).normalize();
+        Path file = root.resolve(path.substring(1)).normalize();
+        // 目录穿越必须挡在读取之前。
+        if (!file.startsWith(root) || !Files.exists(file) || Files.isDirectory(file)) {
             send(exchange, 404, "text/plain; charset=utf-8", "not found".getBytes(StandardCharsets.UTF_8));
             return;
         }
@@ -112,11 +124,12 @@ public final class AnalysisServer {
         send(exchange, 200, contentType, Files.readAllBytes(file));
     }
 
-    private static void sendJson(HttpExchange exchange, int status, String body) throws IOException {
-        send(exchange, status, "application/json; charset=utf-8", body.getBytes(StandardCharsets.UTF_8));
+    private void sendJson(HttpExchange exchange, int status, Object body) throws IOException {
+        send(exchange, status, "application/json; charset=utf-8",
+                MAPPER.writeValueAsBytes(body));
     }
 
-    private static void send(HttpExchange exchange, int status, String contentType, byte[] body)
+    private void send(HttpExchange exchange, int status, String contentType, byte[] body)
             throws IOException {
         exchange.getResponseHeaders().set("Content-Type", contentType);
         exchange.sendResponseHeaders(status, body.length);

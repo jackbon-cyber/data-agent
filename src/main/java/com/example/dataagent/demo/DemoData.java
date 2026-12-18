@@ -1,17 +1,18 @@
 package com.example.dataagent.demo;
 
+import com.example.dataagent.store.DataSources;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import javax.sql.DataSource;
-import org.h2.jdbcx.JdbcDataSource;
 
 /**
- * 示例数据：H2 内存库上的制造业与搜索两个场景。
+ * 示例数据：制造业与搜索两个场景。
  *
- * <p>为什么两套数据：制造业主流程（订单、产线、产出、停机）
- * 演示关系与粒度；搜索场景带测试账号与异常流量标志，
- * 用来演示「强制过滤」这类口径问题。
+ * <p>DDL 使用各数据库都支持的写法（{@code create table if not exists}、
+ * 通用类型），因此同一份脚本可在 H2、PostgreSQL、MySQL 上执行。
+ *
+ * <p>数据本身是手写的小样本，用于演示与测试，不代表真实业务量级。
  */
 public final class DemoData {
 
@@ -19,15 +20,22 @@ public final class DemoData {
     }
 
     /**
-     * 建库并装载数据。
+     * 在默认（H2 内存）数据源上建表并装载数据。
      *
      * @return 数据源
      */
     public static DataSource create() {
-        JdbcDataSource dataSource = new JdbcDataSource();
-        dataSource.setURL("jdbc:h2:mem:dataagent;DB_CLOSE_DELAY=-1");
-        dataSource.setUser("sa");
-        dataSource.setPassword("");
+        DataSource dataSource = DataSources.fromEnvironment();
+        return load(dataSource);
+    }
+
+    /**
+     * 在给定数据源上建表并装载数据。
+     *
+     * @param dataSource 数据源
+     * @return 同一个数据源
+     */
+    public static DataSource load(DataSource dataSource) {
         try (Connection connection = dataSource.getConnection();
              Statement statement = connection.createStatement()) {
             for (String ddl : DDL) {
