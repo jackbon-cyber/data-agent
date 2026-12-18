@@ -106,9 +106,17 @@ java -cp "target/classes;$(Get-Content cp.txt)" com.example.dataagent.eval.Basel
 
 ## 文档
 
+- `docs/manual.md`：操作手册（启动、使用、鉴权、HTTPS、数据库、排障）
+- `docs/modules.md`：模块说明（每个包的职责与约束）
+- `docs/deployment.md`：部署说明（配置项、生产清单、容器化、已知缺口）
+- `docs/e2e-verification.md`：端到端与联调验证记录
 - `docs/evaluation-report.md`：可行性评估
-- `docs/verification-report.md`：验证记录
+- `docs/verification-report.md`：验证记录与尚未达标的诚实清单
 - `docs/adr/`：架构决策
 - `GLOSSARY.md`：术语
 
-规格与变更记录见 OpenSpec 仓库中的 `changes/add-trustworthy-data-agent`。
+规格与变更记录见本仓库 `openspec/`（变更已归档至 `openspec/changes/archive/`）。
+
+## 启动类
+
+`com.example.dataagent.web.AnalysisServer`（含 `main`），同时提供 API 与前端页面。

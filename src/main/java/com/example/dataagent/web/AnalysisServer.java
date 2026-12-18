@@ -33,6 +33,7 @@ public final class AnalysisServer {
     private final int port;
     private final FeedbackStore store;
     private HttpsConfig httpsConfig;
+    private HttpServer running;
 
     /**
      * 启用 TLS。
@@ -83,9 +84,23 @@ public final class AnalysisServer {
         server.createContext("/", this::handleStatic);
         server.setExecutor(Executors.newFixedThreadPool(8));
         server.start();
+        this.running = server;
         System.out.println("data-agent 已启动：" + (httpsConfig != null ? "https" : "http")
                 + "://localhost:" + port
                 + (httpsConfig != null ? "" : "（未启用 TLS，仅限本地）"));
+    }
+
+    /**
+     * 停止。
+     *
+     * <p>不提供停止就只能靠进程退出，测试里会泄漏端口与线程，
+     * 灰度发布时也无法优雅下线。
+     */
+    public void stop() {
+        if (running != null) {
+            running.stop(0);
+            running = null;
+        }
     }
 
     /**
