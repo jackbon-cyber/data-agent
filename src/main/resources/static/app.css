@@ -234,6 +234,56 @@ td { font-variant-numeric: tabular-nums; }
   .bar-fill { animation: none; }
 }
 
+/* 规则审批：待审与已批准必须在视觉上可区分 */
+.hint {
+  margin: 0 0 0.8rem;
+  font-size: var(--step-0);
+  color: var(--ink-soft);
+}
+
+button.quiet {
+  padding: 0.3rem 0.9rem;
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  font-size: var(--step-0);
+}
+
+button.quiet:hover { background: #dfe6eb; }
+
+.patch-list {
+  margin: 0.8rem 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.patch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.8rem 1rem;
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--stamp-partial);
+}
+
+.patch > div { flex: 1 1 18rem; }
+.patch p { margin: 0.2rem 0; }
+.patch small { color: var(--ink-soft); font-family: var(--mono); }
+
+.patch-state {
+  margin-left: 0.6rem;
+  font-family: var(--mono);
+  font-size: var(--step-0);
+}
+
+.patch-state.pending { color: var(--stamp-partial); }
+.patch-state.approved { color: var(--stamp-pass); }
+
 @media (max-width: 640px) {
   .verdict { grid-template-columns: 1fr; }
   .stamp { min-height: 5rem; }

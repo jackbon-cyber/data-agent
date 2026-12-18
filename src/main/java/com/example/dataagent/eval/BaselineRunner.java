@@ -50,6 +50,7 @@ public final class BaselineRunner {
         BaselineEvaluator.Report report = evaluator.run(BaselineCases.all(), label);
 
         Path out = Path.of(args.length > 0 ? args[0] : "target/eval/baseline.json");
+        BaselineEvaluator.Report previous = BaselineEvaluator.read(out);
         BaselineEvaluator.write(report, out);
 
         // 失败自动回流：错题入库，规则待审批。
@@ -65,6 +66,22 @@ public final class BaselineRunner {
         });
         System.out.printf("回流：%d 条错题入库，%d 条规则补充待审批%n",
                 absorbed.casesSaved(), absorbed.patches().size());
+
+        // 与上一次比较：下降必须被发现，而不是只看一个好看的绝对分数。
+        BaselineComparison.Result comparison = BaselineComparison.compare(previous, report);
+        switch (comparison.verdict()) {
+            case INCOMPARABLE -> System.out.println("基线：无历史报告，本次记为初始基线（不可比）。");
+            case REGRESSED -> {
+                System.out.printf("基线：回退！通过率 %.0f%% → %.0f%%，新失败 %s%n",
+                        comparison.baselineRate() * 100, comparison.currentRate() * 100,
+                        comparison.newlyFailing());
+                System.exit(1);
+            }
+            case IMPROVED -> System.out.printf("基线：改进，通过率 %.0f%% → %.0f%%，新通过 %s%n",
+                    comparison.baselineRate() * 100, comparison.currentRate() * 100,
+                    comparison.newlyPassing());
+            case UNCHANGED -> System.out.println("基线：与上次持平。");
+        }
         System.out.println("报告已写入：" + out);
     }
 }

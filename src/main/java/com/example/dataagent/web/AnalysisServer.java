@@ -2,6 +2,7 @@ package com.example.dataagent.web;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.example.dataagent.store.FeedbackStore;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -29,6 +30,7 @@ public final class AnalysisServer {
     private final AnalysisService service;
     private final ApiAuth auth;
     private final int port;
+    private final FeedbackStore store;
 
     /**
      * 构造服务。
@@ -36,11 +38,13 @@ public final class AnalysisServer {
      * @param service 分析服务
      * @param auth 鉴权
      * @param port 端口
+     * @param store 规则与错题的存储
      */
-    public AnalysisServer(AnalysisService service, ApiAuth auth, int port) {
+    public AnalysisServer(AnalysisService service, ApiAuth auth, int port, FeedbackStore store) {
         this.service = service;
         this.auth = auth;
         this.port = port;
+        this.store = store;
     }
     /**
      * 启动。
@@ -51,6 +55,8 @@ public final class AnalysisServer {
         HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
         server.createContext("/api/analyze", this::handleAnalyze);
         server.createContext("/api/ontology", this::handleOntology);
+        // 规则审批：读取待审批列表，以及批准/拒绝单条。
+        server.createContext("/api/patches", this::handlePatches);
         server.createContext("/", this::handleStatic);
         server.setExecutor(Executors.newFixedThreadPool(8));
         server.start();
@@ -68,8 +74,10 @@ public final class AnalysisServer {
         AnalysisService service = new AnalysisService(runtime.registry(), runtime.executor(), runtime.reviewer());
         service.useGenerator(runtime.sqlGenerator());
         String token = System.getenv().getOrDefault("API_TOKEN", "dev-token");
+        String feedbackPath = System.getenv().getOrDefault("FEEDBACK_DB", "target/eval/feedback");
         System.out.println("模型：" + runtime.modelLabel());
-        new AnalysisServer(service, new ApiAuth(token), 8080).start();
+        new AnalysisServer(service, new ApiAuth(token), 8080,
+                new FeedbackStore(java.nio.file.Path.of(feedbackPath))).start();
     }
 
     private void handleAnalyze(HttpExchange exchange) throws IOException {
@@ -104,6 +112,40 @@ public final class AnalysisServer {
 
     private void handleOntology(HttpExchange exchange) throws IOException {
         sendJson(exchange, 200, service.registry().metricNames());
+    }
+
+    /**
+     * 规则审批接口。
+     *
+     * <p>GET 返回全部规则；POST 带 {@code {"id":1,"action":"approve"|"reject"}}。
+     * 只有未批准的规则能被拒绝，已批准的不能被悄悄删掉。
+     */
+    private void handlePatches(HttpExchange exchange) throws IOException {
+        if (!auth.isAuthorized(exchange.getRequestHeaders().getFirst("Authorization"))) {
+            sendJson(exchange, 401, Map.of("error", "未授权"));
+            return;
+        }
+        if ("GET".equals(exchange.getRequestMethod())) {
+            sendJson(exchange, 200, store.loadAllPatches());
+            return;
+        }
+        if (!"POST".equals(exchange.getRequestMethod())) {
+            sendJson(exchange, 405, Map.of("error", "只接受 GET 或 POST"));
+            return;
+        }
+        JsonNode body = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
+        long id = body.path("id").asLong();
+        String action = body.path("action").asText("");
+        boolean changed = switch (action) {
+            case "approve" -> store.approvePatch(id);
+            case "reject" -> store.rejectPatch(id);
+            default -> false;
+        };
+        if (!changed) {
+            sendJson(exchange, 400, Map.of("error", "无法处理该规则：" + id + " " + action));
+            return;
+        }
+        sendJson(exchange, 200, Map.of("id", id, "action", action, "ok", true));
     }
 
     private void handleStatic(HttpExchange exchange) throws IOException {

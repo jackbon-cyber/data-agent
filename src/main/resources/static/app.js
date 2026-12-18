@@ -2,12 +2,20 @@
 // 图表用手写 SVG 之外的纯 DOM 条形，避免引入外部依赖（离线可用）。
 
 const form = document.getElementById('ask-form');
+const tokenInput = document.getElementById('token');
 const panels = {
   verdict: document.getElementById('verdict-panel'),
   chart: document.getElementById('chart-panel'),
   sql: document.getElementById('sql-panel'),
   table: document.getElementById('table-panel'),
 };
+
+function authHeaders() {
+  return {
+    'Content-Type': 'application/json',
+    Authorization: 'Bearer ' + tokenInput.value,
+  };
+}
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -21,14 +29,80 @@ form.addEventListener('submit', async (event) => {
   try {
     const response = await fetch('/api/analyze', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(),
       body: JSON.stringify(payload),
     });
+    if (!response.ok) {
+      const error = await response.json();
+      renderFailure(error.error || ('HTTP ' + response.status));
+      return;
+    }
     render(await response.json());
   } catch (error) {
     renderFailure('无法连接到分析服务：' + error.message);
   }
 });
+
+// 规则审批：批准后才会参与生成，所以必须让人看到「未批准」这个状态。
+document.getElementById('load-patches').addEventListener('click', loadPatches);
+
+async function loadPatches() {
+  const response = await fetch('/api/patches', { headers: authHeaders() });
+  const list = document.getElementById('patch-list');
+  list.replaceChildren();
+  if (!response.ok) {
+    const item = document.createElement('li');
+    item.textContent = '无法读取规则：HTTP ' + response.status;
+    list.appendChild(item);
+    return;
+  }
+  const patches = await response.json();
+  if (patches.length === 0) {
+    const item = document.createElement('li');
+    item.textContent = '暂无规则补充。';
+    list.appendChild(item);
+    return;
+  }
+  patches.forEach((patch) => {
+    const item = document.createElement('li');
+    item.className = 'patch';
+
+    const text = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = patch.target;
+    const state = document.createElement('span');
+    state.className = 'patch-state ' + (patch.approved ? 'approved' : 'pending');
+    state.textContent = patch.approved ? '已批准' : '待审批';
+    const desc = document.createElement('p');
+    desc.textContent = patch.description;
+    const source = document.createElement('small');
+    source.textContent = '来源：' + patch.sourceFailure;
+    text.append(title, state, desc, source);
+
+    item.appendChild(text);
+    if (!patch.approved) {
+      item.appendChild(patchButton('批准', 'approve', patch.id));
+      item.appendChild(patchButton('拒绝', 'reject', patch.id));
+    }
+    list.appendChild(item);
+  });
+}
+
+function patchButton(label, action, id) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'quiet';
+  button.textContent = label;
+  button.addEventListener('click', async () => {
+    await fetch('/api/patches', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ id, action }),
+    });
+    loadPatches();
+  });
+  return button;
+}
 
 function render(data) {
   Object.values(panels).forEach((panel) => { panel.hidden = false; });

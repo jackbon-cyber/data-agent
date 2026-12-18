@@ -147,6 +147,56 @@ public class FeedbackStore {
     }
 
     /**
+     * 读取全部规则补充，含未批准的。
+     *
+     * @return 带 id 的规则
+     */
+    public List<PatchRow> loadAllPatches() {
+        List<PatchRow> rows = new ArrayList<>();
+        try (Connection connection = open();
+             Statement statement = connection.createStatement();
+             ResultSet rs = statement.executeQuery(
+                     "select id, target, description, source_failure, approved from rule_patch order by id desc")) {
+            while (rs.next()) {
+                rows.add(new PatchRow(rs.getLong("id"), rs.getString("target"),
+                        rs.getString("description"), rs.getString("source_failure"), rs.getBoolean("approved")));
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("读取规则补充失败", e);
+        }
+        return rows;
+    }
+
+    /**
+     * 一条规则补充的存储视图。
+     *
+     * @param id 主键
+     * @param target 目标
+     * @param description 内容
+     * @param sourceFailure 来源
+     * @param approved 是否已批准
+     */
+    public record PatchRow(long id, String target, String description, String sourceFailure, boolean approved) {
+    }
+
+    /**
+     * 拒绝（删除）一条规则补充。
+     *
+     * @param id 记录 id
+     * @return 是否删除成功
+     */
+    public boolean rejectPatch(long id) {
+        try (Connection connection = open();
+             PreparedStatement statement = connection.prepareStatement(
+                     "delete from rule_patch where id = ? and approved = false")) {
+            statement.setLong(1, id);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IllegalStateException("拒绝规则失败", e);
+        }
+    }
+
+    /**
      * 批准一条规则补充。
      *
      * @param id 记录 id

@@ -115,4 +115,18 @@ public class BaselineEvaluator {
         }
         Files.writeString(path, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(report));
     }
+
+    /**
+     * 读取旧的基线报告。
+     *
+     * @param path 报告路径
+     * @return 报告；文件不存在时为 null
+     * @throws Exception 解析失败
+     */
+    public static Report read(Path path) throws Exception {
+        if (!Files.exists(path)) {
+            return null;
+        }
+        return MAPPER.readValue(Files.readString(path), Report.class);
+    }
 }

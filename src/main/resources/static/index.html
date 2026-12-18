@@ -35,6 +35,10 @@
           <option value="">不下钻</option>
         </select>
       </div>
+      <div class="field">
+        <label for="token">访问令牌</label>
+        <input id="token" name="token" type="password" value="dev-token" autocomplete="off">
+      </div>
       <button type="submit">分析</button>
     </form>
   </section>
@@ -63,6 +67,13 @@
     <h2>口径</h2>
     <p id="metric-expression" class="metric-line"></p>
     <ul id="required-filters" class="filters"></ul>
+  </section>
+
+  <section id="patches-panel" class="panel" aria-label="待审批规则">
+    <h2>待审批的规则补充</h2>
+    <p class="hint">批准后才会参与生成。未批准的规则不会生效。</p>
+    <button id="load-patches" type="button" class="quiet">读取规则</button>
+    <ul id="patch-list" class="patch-list"></ul>
   </section>
 
   <section id="table-panel" class="panel" hidden aria-label="结果数据">
