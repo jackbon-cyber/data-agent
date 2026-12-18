@@ -43,12 +43,12 @@ class EvaluationFeedbackEndToEndTest {
         assertEquals(0, report.passed());
 
         FeedbackStore store = new FeedbackStore(dir.resolve("feedback"));
-        FeedbackLoop.Outcome outcome = new FeedbackLoop(store).absorb(report);
+        FeedbackLoop.Outcome outcome = new FeedbackLoop(store).absorb("t1", report);
 
         assertEquals(1, outcome.casesSaved());
-        assertEquals(1, store.loadCases().size());
+        assertEquals(1, store.loadCases("t1").size());
         // 规则必须待审批，不能自动生效。
-        assertTrue(store.loadApprovedPatches().isEmpty());
+        assertTrue(store.loadApprovedPatches("t1").isEmpty());
         assertEquals(1, outcome.patches().size());
         assertFalse(outcome.patches().get(0).effective());
     }

@@ -16,17 +16,21 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 错题与规则补充的持久化存储。
+ * 错题与规则补充的持久化存储，按租户隔离。
  *
  * <p>为什么必须落盘：只存在内存里的错题集，重启即丢，
  * 等于「回流」这件事从未发生过。
  *
- * <p>为什么用 H2 文件库而不是再引一个依赖：项目已经依赖 H2，
- * 复用它比引入另一套存储驱动更简单，也少一份漏洞面。
+ * <p>为什么每个查询都带租户条件：多租户如果只在入口校验身份，
+ * 数据层仍能互相读取，那只是名义上的隔离。审批同样要校验租户，
+ * 否则任何租户都能批准别人的规则。
  */
 public class FeedbackStore {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** 未指定租户时的默认值，兼容旧数据。 */
+    public static final String DEFAULT_TENANT = "default";
 
     private final String jdbcUrl;
 
@@ -40,6 +44,7 @@ public class FeedbackStore {
             statement.execute("""
                     create table if not exists case_record (
                       id bigint auto_increment primary key,
+                      tenant varchar(64) default 'default',
                       question clob,
                       sql_text clob,
                       verdict varchar(16),
@@ -50,14 +55,29 @@ public class FeedbackStore {
             statement.execute("""
                     create table if not exists rule_patch (
                       id bigint auto_increment primary key,
+                      tenant varchar(64) default 'default',
                       target varchar(64),
                       description clob,
                       source_failure clob,
                       approved boolean,
                       created_at timestamp default current_timestamp)
                     """);
+            // 老库升级：补上 tenant 列，避免既有数据丢失。
+            addTenantColumnIfMissing(connection, "case_record");
+            addTenantColumnIfMissing(connection, "rule_patch");
         } catch (SQLException e) {
             throw new IllegalStateException("初始化存储失败", e);
+        }
+    }
+
+    private void addTenantColumnIfMissing(Connection connection, String table) throws SQLException {
+        try (ResultSet rs = connection.getMetaData().getColumns(null, null, table.toUpperCase(), "TENANT")) {
+            if (rs.next()) {
+                return;
+            }
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("alter table " + table + " add column tenant varchar(64) default 'default'");
         }
     }
 
@@ -68,16 +88,19 @@ public class FeedbackStore {
     /**
      * 保存一条错题。
      *
+     * @param tenant 租户
      * @param record 记录
      */
-    public void saveCase(CaseRecord record) {
-        String sql = "insert into case_record (question, sql_text, verdict, reasons, category) values (?,?,?,?,?)";
+    public void saveCase(String tenant, CaseRecord record) {
+        String sql = "insert into case_record (tenant, question, sql_text, verdict, reasons, category) "
+                + "values (?,?,?,?,?,?)";
         try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, record.question());
-            statement.setString(2, record.sql());
-            statement.setString(3, record.verdict().name());
-            statement.setString(4, MAPPER.writeValueAsString(record.reasons()));
-            statement.setString(5, record.category());
+            statement.setString(1, tenant);
+            statement.setString(2, record.question());
+            statement.setString(3, record.sql());
+            statement.setString(4, record.verdict().name());
+            statement.setString(5, MAPPER.writeValueAsString(record.reasons()));
+            statement.setString(6, record.category());
             statement.executeUpdate();
         } catch (SQLException | com.fasterxml.jackson.core.JsonProcessingException e) {
             throw new IllegalStateException("保存错题失败", e);
@@ -87,15 +110,18 @@ public class FeedbackStore {
     /**
      * 保存一条规则补充。
      *
+     * @param tenant 租户
      * @param patch 规则
      */
-    public void savePatch(RulePatch patch) {
-        String sql = "insert into rule_patch (target, description, source_failure, approved) values (?,?,?,?)";
+    public void savePatch(String tenant, RulePatch patch) {
+        String sql = "insert into rule_patch (tenant, target, description, source_failure, approved) "
+                + "values (?,?,?,?,?)";
         try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, patch.target());
-            statement.setString(2, patch.description());
-            statement.setString(3, patch.sourceFailure());
-            statement.setBoolean(4, patch.approved());
+            statement.setString(1, tenant);
+            statement.setString(2, patch.target());
+            statement.setString(3, patch.description());
+            statement.setString(4, patch.sourceFailure());
+            statement.setBoolean(5, patch.approved());
             statement.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("保存规则补充失败", e);
@@ -103,21 +129,24 @@ public class FeedbackStore {
     }
 
     /**
-     * 读取全部错题。
+     * 读取某租户的全部错题。
      *
+     * @param tenant 租户
      * @return 记录
      */
-    public List<CaseRecord> loadCases() {
+    public List<CaseRecord> loadCases(String tenant) {
         List<CaseRecord> records = new ArrayList<>();
-        try (Connection connection = open();
-             Statement statement = connection.createStatement();
-             ResultSet rs = statement.executeQuery(
-                     "select question, sql_text, verdict, reasons, category from case_record order by id")) {
-            while (rs.next()) {
-                List<String> reasons = MAPPER.readValue(rs.getString("reasons"),
-                        MAPPER.getTypeFactory().constructCollectionType(List.class, String.class));
-                records.add(new CaseRecord(rs.getString("question"), rs.getString("sql_text"),
-                        Verdict.valueOf(rs.getString("verdict")), reasons, rs.getString("category")));
+        String sql = "select question, sql_text, verdict, reasons, category from case_record "
+                + "where tenant = ? order by id";
+        try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, tenant);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    List<String> reasons = MAPPER.readValue(rs.getString("reasons"),
+                            MAPPER.getTypeFactory().constructCollectionType(List.class, String.class));
+                    records.add(new CaseRecord(rs.getString("question"), rs.getString("sql_text"),
+                            Verdict.valueOf(rs.getString("verdict")), reasons, rs.getString("category")));
+                }
             }
         } catch (SQLException | com.fasterxml.jackson.core.JsonProcessingException e) {
             throw new IllegalStateException("读取错题失败", e);
@@ -126,45 +155,27 @@ public class FeedbackStore {
     }
 
     /**
-     * 读取已批准的规则补充。
+     * 读取某租户已批准的规则补充。
      *
+     * @param tenant 租户
      * @return 规则
      */
-    public List<RulePatch> loadApprovedPatches() {
+    public List<RulePatch> loadApprovedPatches(String tenant) {
         List<RulePatch> patches = new ArrayList<>();
-        try (Connection connection = open();
-             Statement statement = connection.createStatement();
-             ResultSet rs = statement.executeQuery(
-                     "select target, description, source_failure, approved from rule_patch where approved = true")) {
-            while (rs.next()) {
-                patches.add(new RulePatch(rs.getString("target"), rs.getString("description"),
-                        rs.getString("source_failure"), rs.getBoolean("approved")));
+        String sql = "select target, description, source_failure, approved from rule_patch "
+                + "where approved = true and tenant = ?";
+        try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, tenant);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    patches.add(new RulePatch(rs.getString("target"), rs.getString("description"),
+                            rs.getString("source_failure"), rs.getBoolean("approved")));
+                }
             }
         } catch (SQLException e) {
             throw new IllegalStateException("读取规则补充失败", e);
         }
         return patches;
-    }
-
-    /**
-     * 读取全部规则补充，含未批准的。
-     *
-     * @return 带 id 的规则
-     */
-    public List<PatchRow> loadAllPatches() {
-        List<PatchRow> rows = new ArrayList<>();
-        try (Connection connection = open();
-             Statement statement = connection.createStatement();
-             ResultSet rs = statement.executeQuery(
-                     "select id, target, description, source_failure, approved from rule_patch order by id desc")) {
-            while (rs.next()) {
-                rows.add(new PatchRow(rs.getLong("id"), rs.getString("target"),
-                        rs.getString("description"), rs.getString("source_failure"), rs.getBoolean("approved")));
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException("读取规则补充失败", e);
-        }
-        return rows;
     }
 
     /**
@@ -180,16 +191,42 @@ public class FeedbackStore {
     }
 
     /**
-     * 拒绝（删除）一条规则补充。
+     * 读取某租户的全部规则补充，含未批准的。
      *
+     * @param tenant 租户
+     * @return 带 id 的规则
+     */
+    public List<PatchRow> loadAllPatches(String tenant) {
+        List<PatchRow> rows = new ArrayList<>();
+        String sql = "select id, target, description, source_failure, approved from rule_patch "
+                + "where tenant = ? order by id desc";
+        try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, tenant);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    rows.add(new PatchRow(rs.getLong("id"), rs.getString("target"),
+                            rs.getString("description"), rs.getString("source_failure"),
+                            rs.getBoolean("approved")));
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("读取规则补充失败", e);
+        }
+        return rows;
+    }
+
+    /**
+     * 拒绝（删除）一条未批准的规则补充。
+     *
+     * @param tenant 租户
      * @param id 记录 id
      * @return 是否删除成功
      */
-    public boolean rejectPatch(long id) {
-        try (Connection connection = open();
-             PreparedStatement statement = connection.prepareStatement(
-                     "delete from rule_patch where id = ? and approved = false")) {
+    public boolean rejectPatch(String tenant, long id) {
+        String sql = "delete from rule_patch where id = ? and approved = false and tenant = ?";
+        try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setLong(1, id);
+            statement.setString(2, tenant);
             return statement.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IllegalStateException("拒绝规则失败", e);
@@ -199,14 +236,15 @@ public class FeedbackStore {
     /**
      * 批准一条规则补充。
      *
+     * @param tenant 租户
      * @param id 记录 id
      * @return 是否更新成功
      */
-    public boolean approvePatch(long id) {
-        try (Connection connection = open();
-             PreparedStatement statement = connection.prepareStatement(
-                     "update rule_patch set approved = true where id = ?")) {
+    public boolean approvePatch(String tenant, long id) {
+        String sql = "update rule_patch set approved = true where id = ? and tenant = ?";
+        try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setLong(1, id);
+            statement.setString(2, tenant);
             return statement.executeUpdate() > 0;
         } catch (SQLException e) {
             throw new IllegalStateException("批准规则失败", e);

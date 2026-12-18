@@ -89,6 +89,14 @@ public class BaselineEvaluator {
                     reasons.add("SQL 缺少片段：" + fragment);
                 }
             }
+
+            // 轨迹评测：结论对但过程错，同样算失败。
+            List<com.example.dataagent.trajectory.Trajectory.Step> missing =
+                    trajectoryOf(artifact, gateResult, metric).missing(evalCase.requiredSteps());
+            if (!missing.isEmpty()) {
+                reasons.add("轨迹缺少关键步骤：" + missing);
+            }
+
             boolean ok = reasons.isEmpty();
             if (ok) {
                 passed++;
@@ -96,6 +104,38 @@ public class BaselineEvaluator {
             outcomes.add(new CaseOutcome(evalCase.id(), ok, artifact.sql(), gateResult.passed(), reasons));
         }
         return new Report(model, cases.size(), passed, outcomes);
+    }
+
+    /**
+     * 由产物重建轨迹。
+     *
+     * <p>评测与在线服务共用同一套步骤定义，避免两处不一致。
+     *
+     * @param artifact 产物
+     * @param gate 门禁结论
+     * @param metric 口径
+     * @return 轨迹
+     */
+    private com.example.dataagent.trajectory.Trajectory trajectoryOf(
+            AnalysisArtifact artifact,
+            com.example.dataagent.gate.GateResult gate,
+            MetricDefinition metric) {
+        List<com.example.dataagent.trajectory.Trajectory.Step> steps = new ArrayList<>();
+        steps.add(com.example.dataagent.trajectory.Trajectory.Step.INTENT_RESOLVED);
+        steps.add(com.example.dataagent.trajectory.Trajectory.Step.CONTEXT_ASSEMBLED);
+        if (artifact.sql() != null && !artifact.sql().isBlank()) {
+            steps.add(com.example.dataagent.trajectory.Trajectory.Step.SQL_GENERATED);
+        }
+        if (artifact.result() != null && !artifact.result().failed()) {
+            steps.add(com.example.dataagent.trajectory.Trajectory.Step.SQL_EXECUTED);
+        }
+        if (gate != null) {
+            steps.add(com.example.dataagent.trajectory.Trajectory.Step.GATE_CHECKED);
+        }
+        if (metric != null && !metric.requiredFilters().isEmpty()) {
+            steps.add(com.example.dataagent.trajectory.Trajectory.Step.REQUIRED_FILTER_CHECKED);
+        }
+        return new com.example.dataagent.trajectory.Trajectory(steps);
     }
 
     private List<String> columnsOf(String table) {

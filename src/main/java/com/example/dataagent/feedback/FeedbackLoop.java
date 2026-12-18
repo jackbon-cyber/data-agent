@@ -30,10 +30,11 @@ public class FeedbackLoop {
     /**
      * 处理一份评测报告。
      *
+     * @param tenant 租户
      * @param report 评测报告
      * @return 入库的错题数与生成的规则补充
      */
-    public Outcome absorb(BaselineEvaluator.Report report) {
+    public Outcome absorb(String tenant, BaselineEvaluator.Report report) {
         int saved = 0;
         List<RulePatch> patches = new ArrayList<>();
         for (BaselineEvaluator.CaseOutcome outcome : report.outcomes()) {
@@ -48,14 +49,14 @@ public class FeedbackLoop {
                     outcome.gatePassed() ? Verdict.PARTIAL : Verdict.FAILED,
                     outcome.reasons(),
                     category);
-            store.saveCase(record);
+            store.saveCase(tenant, record);
             saved++;
 
             RulePatch patch = RulePatch.pending(
                     category,
                     describe(category, outcome),
                     outcome.id());
-            store.savePatch(patch);
+            store.savePatch(tenant, patch);
             patches.add(patch);
         }
         return new Outcome(saved, patches);

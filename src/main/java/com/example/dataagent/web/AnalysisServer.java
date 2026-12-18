@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.Executors;
 
 /**
@@ -28,19 +29,31 @@ public final class AnalysisServer {
     private static final String STATIC_ROOT = "src/main/resources/static";
 
     private final AnalysisService service;
-    private final ApiAuth auth;
+    private final TenantAuth auth;
     private final int port;
     private final FeedbackStore store;
+    private HttpsConfig httpsConfig;
+
+    /**
+     * 启用 TLS。
+     *
+     * @param config 配置；null 表示不启用
+     * @return 自身，便于链式调用
+     */
+    public AnalysisServer withHttps(HttpsConfig config) {
+        this.httpsConfig = config;
+        return this;
+    }
 
     /**
      * 构造服务。
      *
      * @param service 分析服务
-     * @param auth 鉴权
+     * @param auth 多租户鉴权
      * @param port 端口
      * @param store 规则与错题的存储
      */
-    public AnalysisServer(AnalysisService service, ApiAuth auth, int port, FeedbackStore store) {
+    public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store) {
         this.service = service;
         this.auth = auth;
         this.port = port;
@@ -52,7 +65,17 @@ public final class AnalysisServer {
      * @throws IOException 端口不可用
      */
     public void start() throws IOException {
-        HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
+        HttpServer server;
+        if (httpsConfig != null) {
+            // 生产必须走 TLS：令牌与数据都是明文，不能裸奔。
+            com.sun.net.httpserver.HttpsServer httpsServer =
+                    com.sun.net.httpserver.HttpsServer.create(new InetSocketAddress(port), 0);
+            httpsServer.setHttpsConfigurator(
+                    new com.sun.net.httpserver.HttpsConfigurator(httpsConfig.sslContext()));
+            server = httpsServer;
+        } else {
+            server = HttpServer.create(new InetSocketAddress(port), 0);
+        }
         server.createContext("/api/analyze", this::handleAnalyze);
         server.createContext("/api/ontology", this::handleOntology);
         // 规则审批：读取待审批列表，以及批准/拒绝单条。
@@ -60,7 +83,9 @@ public final class AnalysisServer {
         server.createContext("/", this::handleStatic);
         server.setExecutor(Executors.newFixedThreadPool(8));
         server.start();
-        System.out.println("data-agent 已启动：http://localhost:" + port);
+        System.out.println("data-agent 已启动：" + (httpsConfig != null ? "https" : "http")
+                + "://localhost:" + port
+                + (httpsConfig != null ? "" : "（未启用 TLS，仅限本地）"));
     }
 
     /**
@@ -73,15 +98,21 @@ public final class AnalysisServer {
         Wiring.Runtime runtime = Wiring.create();
         AnalysisService service = new AnalysisService(runtime.registry(), runtime.executor(), runtime.reviewer());
         service.useGenerator(runtime.sqlGenerator());
-        String token = System.getenv().getOrDefault("API_TOKEN", "dev-token");
+        TenantAuth auth = new TenantAuth(
+                System.getenv("API_TOKENS"), System.getenv().getOrDefault("API_TOKEN", "dev-token"));
         String feedbackPath = System.getenv().getOrDefault("FEEDBACK_DB", "target/eval/feedback");
         System.out.println("模型：" + runtime.modelLabel());
-        new AnalysisServer(service, new ApiAuth(token), 8080,
-                new FeedbackStore(java.nio.file.Path.of(feedbackPath))).start();
+        System.out.println("租户：" + auth.tenants());
+        new AnalysisServer(service, auth, 8080,
+                new FeedbackStore(java.nio.file.Path.of(feedbackPath)))
+                .withHttps(HttpsConfig.fromEnvironment())
+                .start();
     }
 
     private void handleAnalyze(HttpExchange exchange) throws IOException {
-        if (!auth.isAuthorized(exchange.getRequestHeaders().getFirst("Authorization"))) {
+        Optional<TenantAuth.Identity> identity =
+                auth.authenticate(exchange.getRequestHeaders().getFirst("Authorization"));
+        if (identity.isEmpty()) {
             sendJson(exchange, 401, Map.of("error", "未授权"));
             return;
         }
@@ -121,12 +152,16 @@ public final class AnalysisServer {
      * 只有未批准的规则能被拒绝，已批准的不能被悄悄删掉。
      */
     private void handlePatches(HttpExchange exchange) throws IOException {
-        if (!auth.isAuthorized(exchange.getRequestHeaders().getFirst("Authorization"))) {
+        Optional<TenantAuth.Identity> identity =
+                auth.authenticate(exchange.getRequestHeaders().getFirst("Authorization"));
+        if (identity.isEmpty()) {
             sendJson(exchange, 401, Map.of("error", "未授权"));
             return;
         }
+        // 只能看见和操作自己租户的规则。
+        String tenant = identity.get().tenant();
         if ("GET".equals(exchange.getRequestMethod())) {
-            sendJson(exchange, 200, store.loadAllPatches());
+            sendJson(exchange, 200, store.loadAllPatches(tenant));
             return;
         }
         if (!"POST".equals(exchange.getRequestMethod())) {
@@ -137,8 +172,8 @@ public final class AnalysisServer {
         long id = body.path("id").asLong();
         String action = body.path("action").asText("");
         boolean changed = switch (action) {
-            case "approve" -> store.approvePatch(id);
-            case "reject" -> store.rejectPatch(id);
+            case "approve" -> store.approvePatch(tenant, id);
+            case "reject" -> store.rejectPatch(tenant, id);
             default -> false;
         };
         if (!changed) {

@@ -11,6 +11,8 @@ import com.example.dataagent.generate.TemplateSqlGenerator;
 import com.example.dataagent.semantic.ContextAssembler;
 import com.example.dataagent.semantic.MetricDefinition;
 import com.example.dataagent.semantic.SemanticRegistry;
+import com.example.dataagent.trajectory.Trajectory;
+import com.example.dataagent.trajectory.TrajectoryRecorder;
 import com.example.dataagent.verify.BlindReviewInput;
 import com.example.dataagent.verify.BlindReviewer;
 import com.example.dataagent.verify.ConclusionComparator;
@@ -66,20 +68,36 @@ public class AnalysisService {
      */
     public AnalysisResponse analyze(
             String question, String metricName, String table, String dimension, List<String> filters) {
+        TrajectoryRecorder recorder = new TrajectoryRecorder();
         QueryIntent intent = new QueryIntent(
                 metricName, table, dimension, filters, registry.columns(table));
+        recorder.mark(Trajectory.Step.INTENT_RESOLVED);
+
         ContextAssembler assembler = new ContextAssembler(registry);
+        var context = assembler.assemble(question);
+        recorder.mark(Trajectory.Step.CONTEXT_ASSEMBLED);
+
         GeneratorAgent generator = new GeneratorAgent(registry, sqlGenerator, executor);
-        AnalysisArtifact artifact = generator.generate(question, intent, assembler.assemble(question));
+        AnalysisArtifact artifact = generator.generate(question, intent, context);
+        recorder.mark(Trajectory.Step.SQL_GENERATED);
+        if (!artifact.result().failed()) {
+            recorder.mark(Trajectory.Step.SQL_EXECUTED);
+        }
 
         Optional<MetricDefinition> metric = metricName == null
                 ? Optional.empty()
                 : registry.metric(metricName);
         GateResult gateResult = gate.check(artifact, metric.orElse(null));
+        recorder.mark(Trajectory.Step.GATE_CHECKED);
+        if (metric.isPresent() && !metric.get().requiredFilters().isEmpty()) {
+            recorder.mark(Trajectory.Step.REQUIRED_FILTER_CHECKED);
+        }
 
         BlindReviewInput input = new BlindReviewInput(
                 artifact.question(), metric.orElse(null), artifact.sql(), artifact.result());
         ReviewOpinion opinion = comparator.compare(reviewer.review(input), artifact.draftConclusion());
+        recorder.mark(Trajectory.Step.BLIND_REVIEWED);
+        recorder.mark(Trajectory.Step.CONCLUSION_COMPARED);
 
         return AnalysisResponse.from(
                 artifact,
@@ -87,7 +105,8 @@ public class AnalysisService {
                 metric.map(MetricDefinition::expression).orElse(null),
                 metric.map(MetricDefinition::requiredFilters).orElse(List.of()),
                 gateResult,
-                opinion);
+                opinion,
+                recorder.trajectory());
     }
 
     public SemanticRegistry registry() {

@@ -29,6 +29,7 @@ import java.util.List;
  * @param reviewReasons 复核理由
  * @param nextAction 建议下一步
  * @param trusted 是否可作为可信报告
+ * @param trajectory 执行轨迹中的步骤
  */
 public record AnalysisResponse(
         String question,
@@ -46,7 +47,8 @@ public record AnalysisResponse(
         String reviewConclusion,
         List<String> reviewReasons,
         String nextAction,
-        boolean trusted) {
+        boolean trusted,
+        List<String> trajectory) {
 
     /**
      * 由各层结果装配。
@@ -57,6 +59,7 @@ public record AnalysisResponse(
      * @param requiredFilters 强制过滤
      * @param gate 门禁结论
      * @param opinion 复核结论
+     * @param trajectory 执行轨迹
      * @return 响应
      */
     public static AnalysisResponse from(
@@ -65,7 +68,8 @@ public record AnalysisResponse(
             String metricExpression,
             List<String> requiredFilters,
             GateResult gate,
-            ReviewOpinion opinion) {
+            ReviewOpinion opinion,
+            com.example.dataagent.trajectory.Trajectory trajectory) {
         QueryResult result = artifact.result();
         List<List<Object>> rows = result.rows().stream()
                 .map(row -> row.values().values().stream().map(value -> (Object) value).toList())
@@ -88,6 +92,7 @@ public record AnalysisResponse(
                 opinion.independentConclusion(),
                 opinion.reasons(),
                 opinion.nextAction(),
-                trusted);
+                trusted,
+                trajectory.steps().stream().map(Enum::name).toList());
     }
 }

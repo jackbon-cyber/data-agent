@@ -23,12 +23,12 @@ class FeedbackLoopTest {
         FeedbackStore store = new FeedbackStore(dir.resolve("feedback"));
         FeedbackLoop loop = new FeedbackLoop(store);
 
-        FeedbackLoop.Outcome outcome = loop.absorb(report(List.of(
+        FeedbackLoop.Outcome outcome = loop.absorb("t1", report(List.of(
                 new BaselineEvaluator.CaseOutcome("C1", true, "select 1", true, List.of()),
                 new BaselineEvaluator.CaseOutcome("C2", false, "select 2", false, List.of("缺少口径要求的强制过滤")))));
 
         assertEquals(1, outcome.casesSaved());
-        assertEquals(1, store.loadCases().size());
+        assertEquals(1, store.loadCases("t1").size());
     }
 
     @Test
@@ -37,19 +37,19 @@ class FeedbackLoopTest {
         FeedbackStore store = new FeedbackStore(dir.resolve("feedback"));
         FeedbackLoop loop = new FeedbackLoop(store);
 
-        loop.absorb(report(List.of(
+        loop.absorb("t1", report(List.of(
                 new BaselineEvaluator.CaseOutcome("C2", false, "select 2", false, List.of("缺少强制过滤")))));
 
-        assertTrue(store.loadApprovedPatches().isEmpty());
-        assertTrue(store.approvePatch(1));
-        assertEquals(1, store.loadApprovedPatches().size());
+        assertTrue(store.loadApprovedPatches("t1").isEmpty());
+        assertTrue(store.approvePatch("t1", 1));
+        assertEquals(1, store.loadApprovedPatches("t1").size());
     }
 
     @Test
     void metricFailuresMapToMetricCategory(@TempDir Path dir) {
         FeedbackStore store = new FeedbackStore(dir.resolve("feedback"));
         FeedbackLoop loop = new FeedbackLoop(store);
-        FeedbackLoop.Outcome outcome = loop.absorb(report(List.of(
+        FeedbackLoop.Outcome outcome = loop.absorb("t1", report(List.of(
                 new BaselineEvaluator.CaseOutcome("C3", false, "select 3", true, List.of("缺少强制过滤")))));
 
         assertEquals("metric", outcome.patches().get(0).target());
@@ -59,10 +59,11 @@ class FeedbackLoopTest {
     @Test
     void passingReportSavesNothing(@TempDir Path dir) {
         FeedbackStore store = new FeedbackStore(dir.resolve("feedback"));
-        FeedbackLoop.Outcome outcome = new FeedbackLoop(store).absorb(report(List.of(
+        FeedbackLoop.Outcome outcome = new FeedbackLoop(store).absorb("t1", report(List.of(
                 new BaselineEvaluator.CaseOutcome("C1", true, "select 1", true, List.of()))));
 
         assertEquals(0, outcome.casesSaved());
-        assertTrue(store.loadCases().isEmpty());
+        assertTrue(store.loadCases("t1").isEmpty());
     }
 }
+

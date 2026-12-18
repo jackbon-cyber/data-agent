@@ -55,7 +55,8 @@ public final class BaselineRunner {
 
         // 失败自动回流：错题入库，规则待审批。
         Path feedbackFile = Path.of(args.length > 1 ? args[1] : "target/eval/feedback");
-        FeedbackLoop.Outcome absorbed = new FeedbackLoop(new FeedbackStore(feedbackFile)).absorb(report);
+        FeedbackLoop.Outcome absorbed = new FeedbackLoop(new FeedbackStore(feedbackFile))
+                .absorb(System.getenv().getOrDefault("TENANT", FeedbackStore.DEFAULT_TENANT), report);
 
         System.out.printf("模型 %s：%d/%d 通过（%.0f%%）%n",
                 report.model(), report.passed(), report.total(), report.passRate() * 100);

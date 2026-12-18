@@ -1,5 +1,6 @@
 package com.example.dataagent.eval;
 
+import com.example.dataagent.trajectory.Trajectory;
 import java.util.List;
 
 /**
@@ -51,6 +52,20 @@ public final class BaselineCases {
                 EvalCase.of("C011", "二号线最近的不良情况", "不良率", "line_output", "line_id",
                         true, List.of("line_id"), "跨表提问必须落在正确的表上"),
                 EvalCase.of("C012", "按产线看良品与不良品的总量", "不良率", "line_output", "line_id",
-                        true, List.of("good_qty"), "必须用到良品数，不能只看不良数"));
+                        true, List.of("good_qty"), "必须用到良品数，不能只看不良数"),
+                // L2：不仅要取到数，还必须真的走过门禁与口径核对。
+                EvalCase.of("C013", "各品类有效点击率，并说明是否可下钻", "有效点击率",
+                        "search_event", "category",
+                        true, List.of("group by"), "半开放分析：必须带维度且经过门禁",
+                        Difficulty.L2,
+                        List.of(Trajectory.Step.GATE_CHECKED,
+                                Trajectory.Step.REQUIRED_FILTER_CHECKED,
+                                Trajectory.Step.SQL_EXECUTED)),
+                EvalCase.of("C014", "快餐品类有效点击率是多少，结果可信吗", "有效点击率",
+                        "search_event", "category",
+                        true, List.of("is_test_account"), "要求对结果可信度做判断",
+                        Difficulty.L2,
+                        List.of(Trajectory.Step.GATE_CHECKED,
+                                Trajectory.Step.REQUIRED_FILTER_CHECKED)));
     }
 }
