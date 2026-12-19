@@ -155,11 +155,21 @@ mvn test            # 全量（H2 内存库，无需外部依赖）
 mvn clean test      # 改了源码后建议强制重编，避免增量编译的陈旧 class
 ```
 
-真实 PostgreSQL 集成测试需要：
+真实 PostgreSQL 集成测试与真实后端端到端需要：
 
 ```powershell
 $env:TEST_PG_URL = "jdbc:postgresql://localhost:55432/data_agent"
-mvn test -Dtest=PostgresIntegrationTest
+$env:TEST_PG_USER = "postgres"
+$env:TEST_PG_PASSWORD = "postgres"
+mvn test            # RealBackendE2ETest 与 PostgresIntegrationTest 会真实执行
+```
+
+前端浏览器联调（Playwright，复用系统 Chrome），需先启动后端：
+
+```powershell
+cd ui-tests
+npm install
+node node_modules\@playwright\test\cli.js test
 ```
 
 ## 十、故障排查

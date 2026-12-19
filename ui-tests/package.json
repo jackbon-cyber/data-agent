@@ -1,0 +1,11 @@
+{
+  "name": "data-agent-ui-tests",
+  "private": true,
+  "description": "前端浏览器联调测试（Playwright，复用系统 Chrome）",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.49.1"
+  }
+}

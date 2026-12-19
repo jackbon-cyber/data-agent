@@ -8,3 +8,6 @@ req.json
 *.iml
 ui.out
 ui.err
+ui-tests/node_modules/
+ui-tests/test-results/
+ui-tests/playwright-report/
