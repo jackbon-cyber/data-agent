@@ -65,3 +65,17 @@ test('复核判定与原因会展示给用户', async ({ page }) => {
   await expect(verdict).not.toBeEmpty({ timeout: 120_000 });
   await expect(verdict).toContainText(/通过|部分通过|失败/, { timeout: 120_000 });
 });
+
+test('请求 ID 与意图来源会展示，便于排查', async ({ page }) => {
+  await page.fill('#question', '有效点击率为什么下降');
+  await page.fill('#token', TOKEN);
+  await page.click('#ask-form button[type="submit"]');
+
+  // 请求 ID 来自响应头，必须真的显示出来，而不是占位符。
+  // 真实模型可能接近一分钟，两条断言都必须显式放宽超时。
+  const requestId = page.locator('#request-id');
+  await expect(requestId).not.toHaveText('（未返回）', { timeout: 120_000 });
+  await expect(requestId).not.toHaveText('—', { timeout: 120_000 });
+  // 离线或在线都应能说明意图来自哪里。
+  await expect(page.locator('#intent-source')).toContainText(/模型解析|显式参数/, { timeout: 120_000 });
+});

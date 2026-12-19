@@ -37,20 +37,27 @@ Linux / macOS 用 `:` 作 classpath 分隔符。
 | `DB_KIND` | 否 | `H2`（默认）/ `POSTGRESQL` / `MYSQL` |
 | `DB_URL` / `DB_USER` / `DB_PASSWORD` | 否 | 数据库连接 |
 | `FEEDBACK_DB` | 否 | 错题与规则的落盘目录 |
+| `QUERY_TIMEOUT_SECONDS` | 否 | 单条查询超时秒数，默认 30 |
+| `QUERY_MAX_ROWS` | 否 | 单条查询最大行数，默认 1000；超过即被门禁判失败 |
+| `RATE_LIMIT_PER_MINUTE` | 否 | 每租户每分钟请求上限，默认 60 |
+| `AUDIT_LOG_DIR` | 否 | 审计日志目录，默认 `target/audit`，按天写成 `.jsonl` |
 | `TLS_KEYSTORE` | 生产必需 | PKCS12 证书路径 |
 | `TLS_KEYSTORE_PASSWORD` | 生产必需 | 证书口令 |
 
 **没有任何令牌配置时进程拒绝启动**，这是有意为之。
+
+每个响应都带 `X-Request-Id` 头，审计日志里可用它串联一次请求。超限时返回 `429` 并带 `Retry-After`。
 
 ## 五、生产检查清单
 
 - [ ] 配置 `API_TOKENS`（多租户）而非单一共享令牌
 - [ ] 启用 TLS（`TLS_KEYSTORE`），或由反向代理终结 TLS 并禁止直连明文端口
 - [ ] 使用 PostgreSQL / MySQL，不用 H2
-- [ ] 数据库账号最小权限，密码来自密钥管理而非明文环境
+- [ ] 数据库账号最小权限，**必须是只读账号**：应用侧的连接只读是纵深防御，部分驱动（实测 H2）会忽略它，真正的写入防线是语句白名单
+- [ ] 密码来自密钥管理而非明文环境
 - [ ] 模型密钥不进入镜像层与日志
-- [ ] 对 `/api/analyze` 设置速率限制（**当前代码未内置，需在网关层做**）
-- [ ] 日志与审计留存（**当前代码未内置审计日志**）
+- [ ] 按业务量调整 `RATE_LIMIT_PER_MINUTE`（应用内已限流，网关层可再限一层）
+- [ ] 审计日志目录 `AUDIT_LOG_DIR` 挂到持久盘，并配置轮转与留存（应用内已写审计，不负责轮转）
 - [ ] 以非 root 用户运行
 
 ## 六、容器化示例

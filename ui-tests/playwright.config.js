@@ -4,7 +4,9 @@ const { defineConfig } = require('@playwright/test');
 
 module.exports = defineConfig({
   testDir: './tests',
-  timeout: 90_000,
+  // 真实模型单次响应可达约 60 秒且波动，整条用例要留出多次等待的余量。
+  // 必须大于断言里的显式超时（120 秒），否则断言还没等到就被用例超时掐断。
+  timeout: 240_000,
   fullyParallel: false,
   workers: 1,
   reporter: [['line']],

@@ -37,7 +37,7 @@ form.addEventListener('submit', async (event) => {
       renderFailure(error.error || ('HTTP ' + response.status));
       return;
     }
-    render(await response.json());
+    render(await response.json(), response.headers.get('X-Request-Id'));
   } catch (error) {
     renderFailure('无法连接到分析服务：' + error.message);
   }
@@ -104,7 +104,7 @@ function patchButton(label, action, id) {
   return button;
 }
 
-function render(data) {
+function render(data, requestId) {
   Object.values(panels).forEach((panel) => { panel.hidden = false; });
 
   // 章上只写一件事：这份报告能不能用。
@@ -117,6 +117,10 @@ function render(data) {
   document.getElementById('gate-state').textContent = data.gatePassed ? '通过' : '未通过';
   document.getElementById('review-state').textContent = labelVerdict(data.verdict);
   document.getElementById('trusted-state').textContent = usable ? '是' : '否';
+  // 请求 ID 是排查一次调用的唯一线索，必须显示出来。
+  document.getElementById('intent-source').textContent =
+    data.intentSource === 'LLM' ? '模型解析' : '显式参数';
+  document.getElementById('request-id').textContent = requestId || '（未返回）';
 
   const reasons = document.getElementById('reasons');
   reasons.replaceChildren();

@@ -49,6 +49,7 @@ class RealBackendE2ETest {
     private HttpClient client;
     private String base;
     private DataSource dataSource;
+    private com.example.dataagent.web.AuditLog auditLog;
 
     @BeforeEach
     void start() throws IOException {
@@ -67,9 +68,11 @@ class RealBackendE2ETest {
                 new AnalysisService(registry, executor, new IndependentReviewer(executor));
 
         int port = freePort();
+        auditLog = new com.example.dataagent.web.AuditLog(tempDir.resolve("audit"));
         server = new AnalysisServer(
                 service, new TenantAuth("e2e:" + TOKEN, null), port,
-                new FeedbackStore(tempDir.resolve("feedback")));
+                new FeedbackStore(tempDir.resolve("feedback")), auditLog,
+                new com.example.dataagent.web.RateLimiter(1000));
         server.start();
         base = "http://localhost:" + port;
         client = HttpClient.newHttpClient();
@@ -129,6 +132,26 @@ class RealBackendE2ETest {
         assertEquals(200, response.statusCode(), response.body());
         JsonNode body = MAPPER.readTree(response.body());
         assertTrue(body.get("rows").size() > 0, response.body());
+    }
+
+    @Test
+    void requestIsAuditableAndStructured() throws Exception {
+        HttpResponse<String> response = post("/api/analyze",
+                "{\"question\":\"有效点击率为什么下降\",\"metric\":\"有效点击率\","
+                        + "\"table\":\"search_event\",\"dimension\":\"category\"}");
+        assertEquals(200, response.statusCode(), response.body());
+
+        // 请求 ID 必须可见，并且审计里能用它找到这条记录。
+        String requestId = response.headers().firstValue("X-Request-Id").orElse("");
+        assertFalse(requestId.isBlank(), "响应必须带请求 ID");
+        String audit = java.nio.file.Files.readString(auditLog.todayFile());
+        assertTrue(audit.contains(requestId), "审计日志必须包含该请求 ID");
+        assertFalse(audit.contains(TOKEN), "审计日志不得包含令牌");
+
+        // 结构化结论：口径与数值都要有。
+        JsonNode body = MAPPER.readTree(response.body());
+        assertEquals("EXPLICIT", body.path("intentSource").asText());
+        assertTrue(body.has("draftConclusion"));
     }
 
     @Test
