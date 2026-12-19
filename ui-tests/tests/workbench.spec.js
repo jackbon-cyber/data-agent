@@ -38,9 +38,9 @@ test('填令牌后能完成一次分析并渲染结果', async ({ page }) => {
 
   // 等待结果区出现真实内容：SQL、口径、图表。
   // SQL 关键字大小写不固定，断言用不区分大小写的正则。
-  await expect(page.locator('#sql-panel')).toContainText(/select/i, { timeout: 90_000 });
-  await expect(page.locator('#chart-panel')).toContainText('结果分布');
-  await expect(page.locator('#required-filters')).toContainText('is_test_account');
+  await expect(page.locator('#sql-panel')).toContainText(/select/i, { timeout: 120_000 });
+  await expect(page.locator('#chart-panel')).toContainText('结果分布', { timeout: 120_000 });
+  await expect(page.locator('#required-filters')).toContainText('is_test_account', { timeout: 120_000 });
 });
 
 test('图表真的画出了条形，而不只是一个空容器', async ({ page }) => {
@@ -49,10 +49,11 @@ test('图表真的画出了条形，而不只是一个空容器', async ({ page 
   await page.click('#ask-form button[type="submit"]');
 
   const chart = page.locator('#chart-panel');
-  await expect(chart).toContainText('结果分布', { timeout: 90_000 });
+  // 真实模型的响应可能接近一分钟，等待必须显式放宽，不能用默认 5 秒。
+  await expect(chart).toContainText('结果分布', { timeout: 120_000 });
   // 有子元素才说明画了条形。
-  const childCount = await chart.locator('*').count();
-  expect(childCount).toBeGreaterThan(3);
+  await expect.poll(async () => chart.locator('*').count(), { timeout: 120_000 })
+    .toBeGreaterThan(3);
 });
 
 test('复核判定与原因会展示给用户', async ({ page }) => {
@@ -61,6 +62,6 @@ test('复核判定与原因会展示给用户', async ({ page }) => {
   await page.click('#ask-form button[type="submit"]');
 
   const verdict = page.locator('#verdict-panel');
-  await expect(verdict).not.toBeEmpty({ timeout: 90_000 });
-  await expect(verdict).toContainText(/通过|部分通过|失败/);
+  await expect(verdict).not.toBeEmpty({ timeout: 120_000 });
+  await expect(verdict).toContainText(/通过|部分通过|失败/, { timeout: 120_000 });
 });
