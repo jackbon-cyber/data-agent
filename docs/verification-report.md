@@ -4,7 +4,7 @@
 
 ## 一、自动化测试
 
-`mvn test` → **80 个测试全部通过**（`PostgresIntegrationTest` 在设置 `TEST_PG_URL` 时执行，本机已验证）。
+`mvn test` → **121 个测试全部通过**（连真实 PostgreSQL 16 时 0 跳过；不设 `TEST_PG_URL` 时 6 条数据库类测试跳过）。
 
 | 测试类 | 覆盖的重点 |
 |---|---|
@@ -19,11 +19,18 @@
 | `FeedbackStoreTest` | **重启后错题仍在**；未批准规则不被加载 |
 | `DataSourcesTest` | 连接池可用；按 URL 推断数据库种类 |
 | `PostgresIntegrationTest` | **真实 PostgreSQL 上建表、装载、查询** |
-| `ApiAuthTest` | 正确令牌通过；错误/缺失/错误方案被拒；空令牌拒绝启动 |
+| `RealBackendE2ETest` | **真实 PostgreSQL + 真实 HTTP 端口**；先断言连的确实是 PostgreSQL |
+| `TenantAuthTest` | 令牌映射租户；错误/缺失/前缀令牌被拒；无令牌拒绝启动 |
+| `TenantIsolationTest` | **跨租户读不到、也不能审批对方的规则** |
+| `HttpApiTest` | 真实端口：路由、401/405/400、静态资源、目录穿越被挡 |
+| `TrajectoryTest` | 步骤记录；**执行失败不记录「已执行」** |
+| `EvaluationDiscriminationTest` | **评测集有区分度**：漏掉强制过滤的生成器通过率必须下降 |
+| `BaselineComparisonTest` | 无基线不可比；下降判回退并阻断 |
 | `AnalysisServiceTest` | 只有门禁与复核都放行才可信 |
 | `EndToEndTest` | 全链路；**关掉门禁/盲审后质量确实下降** |
 | `EvaluationFeedbackEndToEndTest` | 失败用例真的流回存储并生成待审批规则 |
 | `ToolchainSmokeTest` | H2 可执行、AST 可解析 |
+| `LlmSqlGeneratorTest` | 模型输出剥代码围栏；密钥缺失时报错但不泄漏 |
 
 ## 二、反证（证明门禁与盲审不是摆设）
 

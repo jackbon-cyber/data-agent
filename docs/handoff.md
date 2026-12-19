@@ -18,7 +18,7 @@
 - 持久化：HikariCP 连接池，H2 / PostgreSQL / MySQL；真实 Postgres 16 验证过。
 - 多租户鉴权、租户隔离存储与审批、可启用的 TLS。
 - 前端工作台（提问、判定章、条形图、SQL 与数据、规则审批）。
-- 117 条自动化测试通过（`mvn clean test`）。
+- 121 条自动化测试通过（`mvn clean test`，连真实 Postgres 时 0 跳过）。
 - 文档：`README`、`docs/manual.md`、`docs/modules.md`、`docs/deployment.md`、
   `docs/e2e-verification.md`、`docs/verification-report.md`、`docs/evaluation-report.md`、`GLOSSARY.md`。
 
