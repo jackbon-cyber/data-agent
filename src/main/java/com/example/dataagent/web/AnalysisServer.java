@@ -30,10 +30,13 @@ public final class AnalysisServer {
 
     private final AnalysisService service;
     private final TenantAuth auth;
-    private final int port;
     private final FeedbackStore store;
+    private final AuditLog auditLog;
+    private final RateLimiter rateLimiter;
+    private int port;
     private HttpsConfig httpsConfig;
     private HttpServer running;
+    private java.util.concurrent.ExecutorService executor;
 
     /**
      * 启用 TLS。
@@ -55,10 +58,33 @@ public final class AnalysisServer {
      * @param store 规则与错题的存储
      */
     public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store) {
+        this(service, auth, port, store, new AuditLog(java.nio.file.Path.of("target/audit")),
+                new RateLimiter(60));
+    }
+
+    /**
+     * 构造服务，显式给出审计与限流。
+     *
+     * @param service 分析服务
+     * @param auth 多租户鉴权
+     * @param port 端口，0 表示随机可用端口
+     * @param store 规则与错题的存储
+     * @param auditLog 审计日志
+     * @param rateLimiter 限流
+     */
+    public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store,
+                          AuditLog auditLog, RateLimiter rateLimiter) {
         this.service = service;
         this.auth = auth;
         this.port = port;
         this.store = store;
+        this.auditLog = auditLog;
+        this.rateLimiter = rateLimiter;
+    }
+
+    /** 实际监听的端口，便于测试用随机端口。 */
+    public int port() {
+        return port;
     }
     /**
      * 启动。
@@ -82,9 +108,13 @@ public final class AnalysisServer {
         // 规则审批：读取待审批列表，以及批准/拒绝单条。
         server.createContext("/api/patches", this::handlePatches);
         server.createContext("/", this::handleStatic);
-        server.setExecutor(Executors.newFixedThreadPool(8));
+        // 线程池必须自己能关，否则 stop() 之后 JVM 仍然被非守护线程挂住。
+        this.executor = Executors.newFixedThreadPool(8);
+        server.setExecutor(executor);
         server.start();
         this.running = server;
+        // 端口为 0 时由系统分配，必须回读实际端口。
+        this.port = server.getAddress().getPort();
         System.out.println("data-agent 已启动：" + (httpsConfig != null ? "https" : "http")
                 + "://localhost:" + port
                 + (httpsConfig != null ? "" : "（未启用 TLS，仅限本地）"));
@@ -100,6 +130,11 @@ public final class AnalysisServer {
         if (running != null) {
             running.stop(0);
             running = null;
+        }
+        if (executor != null) {
+            // 不关线程池，JVM 会一直等着这 8 个非守护线程。
+            executor.shutdownNow();
+            executor = null;
         }
     }
 
@@ -126,16 +161,38 @@ public final class AnalysisServer {
     }
 
     private void handleAnalyze(HttpExchange exchange) throws IOException {
+        long startedAt = System.currentTimeMillis();
+        String requestId = RequestId.fromOrCreate(exchange.getRequestHeaders().getFirst(RequestId.HEADER));
+        exchange.getResponseHeaders().set(RequestId.HEADER, requestId);
+
         Optional<TenantAuth.Identity> identity =
                 auth.authenticate(exchange.getRequestHeaders().getFirst("Authorization"));
         if (identity.isEmpty()) {
-            sendJson(exchange, 401, Map.of("error", "未授权"));
+            // 未鉴权不消耗任何租户的额度。
+            sendJson(exchange, 401, Map.of("error", "未授权", "requestId", requestId));
+            auditLog.record(new AuditLog.Entry(requestId, null, null, null, false, null, false,
+                    System.currentTimeMillis() - startedAt, 401, "未授权"));
             return;
         }
+        String tenant = identity.get().tenant();
+
+        Optional<Long> retryAfter = rateLimiter.acquire(tenant);
+        if (retryAfter.isPresent()) {
+            long seconds = Math.max(1L, retryAfter.get() / 1000);
+            exchange.getResponseHeaders().set("Retry-After", String.valueOf(seconds));
+            sendJson(exchange, 429, Map.of("error", "请求过于频繁", "requestId", requestId));
+            auditLog.record(new AuditLog.Entry(requestId, tenant, null, null, false, null, false,
+                    System.currentTimeMillis() - startedAt, 429, "限流"));
+            return;
+        }
+
         if (!"POST".equals(exchange.getRequestMethod())) {
-            sendJson(exchange, 405, Map.of("error", "只接受 POST"));
+            sendJson(exchange, 405, Map.of("error", "只接受 POST", "requestId", requestId));
+            auditLog.record(new AuditLog.Entry(requestId, tenant, null, null, false, null, false,
+                    System.currentTimeMillis() - startedAt, 405, "方法不允许"));
             return;
         }
+
         JsonNode body = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
         List<String> filters = new ArrayList<>();
         if (body.has("filters") && body.get("filters").isArray()) {
@@ -150,10 +207,17 @@ public final class AnalysisServer {
                     table,
                     body.hasNonNull("dimension") ? body.get("dimension").asText() : null,
                     filters);
+            // 先写审计再回响应：否则客户端可能在审计落盘前就拿到结果，
+            // 一旦响应写出失败，这次请求就会在审计里消失。
+            auditLog.record(new AuditLog.Entry(requestId, tenant, metric, response.sql(),
+                    response.gatePassed(), response.verdict(), response.trusted(),
+                    System.currentTimeMillis() - startedAt, 200, String.join("; ", response.gateReasons())));
             sendJson(exchange, 200, response);
         } catch (IllegalArgumentException e) {
             // 明确告诉调用方哪里不对，而不是抛 500 让它去猜。
-            sendJson(exchange, 400, Map.of("error", String.valueOf(e.getMessage())));
+            auditLog.record(new AuditLog.Entry(requestId, tenant, metric, null, false, null, false,
+                    System.currentTimeMillis() - startedAt, 400, e.getMessage()));
+            sendJson(exchange, 400, Map.of("error", String.valueOf(e.getMessage()), "requestId", requestId));
         }
     }
 
