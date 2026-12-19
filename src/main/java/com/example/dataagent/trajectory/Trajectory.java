@@ -20,6 +20,8 @@ public record Trajectory(List<Step> steps) {
         CONTEXT_ASSEMBLED,
         /** 生成 SQL。 */
         SQL_GENERATED,
+        /** 执行前门禁未通过，SQL 未被执行。 */
+        SQL_BLOCKED,
         /** 执行 SQL。 */
         SQL_EXECUTED,
         /** 门禁检查。 */

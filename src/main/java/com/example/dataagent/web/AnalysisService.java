@@ -6,6 +6,7 @@ import com.example.dataagent.generate.AnalysisArtifact;
 import com.example.dataagent.generate.GeneratorAgent;
 import com.example.dataagent.generate.QueryExecutor;
 import com.example.dataagent.generate.QueryIntent;
+import com.example.dataagent.generate.QueryResult;
 import com.example.dataagent.generate.SqlGenerator;
 import com.example.dataagent.generate.TemplateSqlGenerator;
 import com.example.dataagent.semantic.ContextAssembler;
@@ -18,6 +19,7 @@ import com.example.dataagent.verify.BlindReviewer;
 import com.example.dataagent.verify.ConclusionComparator;
 import com.example.dataagent.verify.IndependentReviewer;
 import com.example.dataagent.verify.ReviewOpinion;
+import com.example.dataagent.verify.Verdict;
 import java.util.List;
 import java.util.Optional;
 
@@ -77,21 +79,35 @@ public class AnalysisService {
         var context = assembler.assemble(question);
         recorder.mark(Trajectory.Step.CONTEXT_ASSEMBLED);
 
-        GeneratorAgent generator = new GeneratorAgent(registry, sqlGenerator, executor);
-        AnalysisArtifact artifact = generator.generate(question, intent, context);
-        recorder.mark(Trajectory.Step.SQL_GENERATED);
-        if (!artifact.result().failed()) {
-            recorder.mark(Trajectory.Step.SQL_EXECUTED);
-        }
-
         Optional<MetricDefinition> metric = metricName == null
                 ? Optional.empty()
                 : registry.metric(metricName);
-        GateResult gateResult = gate.check(artifact, metric.orElse(null));
+
+        GeneratorAgent generator = new GeneratorAgent(registry, sqlGenerator, executor);
+        String sql = generator.generateSql(question, intent, context);
+        recorder.mark(Trajectory.Step.SQL_GENERATED);
+
+        // 执行前门禁：强制过滤、语句类型、可解析性。失败则绝不执行。
+        GateResult before = gate.checkBeforeExecution(sql, metric.orElse(null));
         recorder.mark(Trajectory.Step.GATE_CHECKED);
         if (metric.isPresent() && !metric.get().requiredFilters().isEmpty()) {
             recorder.mark(Trajectory.Step.REQUIRED_FILTER_CHECKED);
         }
+        if (!before.passed()) {
+            recorder.mark(Trajectory.Step.SQL_BLOCKED);
+            AnalysisArtifact blocked = new AnalysisArtifact(
+                    question, sql, new QueryResult(List.of(), List.of(), 0, null), context.tables(), null);
+            return respond(blocked, metric, before, new ReviewOpinion(
+                    Verdict.FAILED, null, before.reasons(), "修正 SQL 后重试"), recorder);
+        }
+
+        AnalysisArtifact artifact = generator.execute(question, sql, intent, context);
+        if (!artifact.result().failed()) {
+            recorder.mark(Trajectory.Step.SQL_EXECUTED);
+        }
+
+        GateResult after = gate.checkAfterExecution(artifact.result());
+        GateResult gateResult = after.passed() ? before : after;
 
         BlindReviewInput input = new BlindReviewInput(
                 artifact.question(), metric.orElse(null), artifact.sql(), artifact.result());
@@ -99,6 +115,15 @@ public class AnalysisService {
         recorder.mark(Trajectory.Step.BLIND_REVIEWED);
         recorder.mark(Trajectory.Step.CONCLUSION_COMPARED);
 
+        return respond(artifact, metric, gateResult, opinion, recorder);
+    }
+
+    private AnalysisResponse respond(
+            AnalysisArtifact artifact,
+            Optional<MetricDefinition> metric,
+            GateResult gateResult,
+            ReviewOpinion opinion,
+            TrajectoryRecorder recorder) {
         return AnalysisResponse.from(
                 artifact,
                 metric.map(MetricDefinition::name).orElse(null),

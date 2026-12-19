@@ -16,5 +16,11 @@ public enum GateIssue {
     /** 缺少口径要求的强制过滤。 */
     MISSING_REQUIRED_FILTER,
     /** 产物不齐全。 */
-    INCOMPLETE_ARTIFACT
+    INCOMPLETE_ARTIFACT,
+    /** 不是查询语句（DDL/DML 等）。 */
+    NON_QUERY_STATEMENT,
+    /** 一次提交了多条语句。 */
+    MULTIPLE_STATEMENTS,
+    /** 结果超过最大行数被截断。 */
+    ROW_LIMIT_EXCEEDED
 }

@@ -20,13 +20,31 @@ import javax.sql.DataSource;
 public class QueryExecutor {
 
     private final DataSource dataSource;
+    private final QueryLimits limits;
 
     public QueryExecutor(DataSource dataSource) {
+        this(dataSource, QueryLimits.fromEnvironment());
+    }
+
+    /**
+     * @param dataSource 数据源
+     * @param limits 超时与行数上限
+     */
+    public QueryExecutor(DataSource dataSource, QueryLimits limits) {
         this.dataSource = dataSource;
+        this.limits = limits;
+    }
+
+    /** 当前使用的上限。 */
+    public QueryLimits limits() {
+        return limits;
     }
 
     /**
      * 执行一条查询。
+     *
+     * <p>为什么多读一行：只有读到上限之外的下一行，才能确定结果是「恰好满页」
+     * 还是「被截断」。恰好满页不该误报截断。
      *
      * @param sql 待执行 SQL
      * @return 结果；失败时 {@link QueryResult#error()} 非空
@@ -34,22 +52,30 @@ public class QueryExecutor {
     public QueryResult execute(String sql) {
         long start = System.currentTimeMillis();
         try (Connection connection = dataSource.getConnection();
-             Statement statement = connection.createStatement();
-             ResultSet resultSet = statement.executeQuery(sql)) {
-            ResultSetMetaData meta = resultSet.getMetaData();
-            List<String> columns = new ArrayList<>();
-            for (int i = 1; i <= meta.getColumnCount(); i++) {
-                columns.add(meta.getColumnLabel(i));
-            }
-            List<ResultRow> rows = new ArrayList<>();
-            while (resultSet.next()) {
-                Map<String, Object> values = new LinkedHashMap<>();
-                for (String column : columns) {
-                    values.put(column, resultSet.getObject(column));
+             Statement statement = connection.createStatement()) {
+            // 硬边界：慢了就中止，多了就不读。
+            statement.setQueryTimeout(limits.queryTimeoutSeconds());
+            statement.setMaxRows(limits.maxRows() + 1);
+            try (ResultSet resultSet = statement.executeQuery(sql)) {
+                ResultSetMetaData meta = resultSet.getMetaData();
+                List<String> columns = new ArrayList<>();
+                for (int i = 1; i <= meta.getColumnCount(); i++) {
+                    columns.add(meta.getColumnLabel(i));
                 }
-                rows.add(new ResultRow(values));
+                List<ResultRow> rows = new ArrayList<>();
+                while (resultSet.next()) {
+                    Map<String, Object> values = new LinkedHashMap<>();
+                    for (String column : columns) {
+                        values.put(column, resultSet.getObject(column));
+                    }
+                    rows.add(new ResultRow(values));
+                }
+                boolean truncated = rows.size() > limits.maxRows();
+                if (truncated) {
+                    rows = rows.subList(0, limits.maxRows());
+                }
+                return new QueryResult(columns, rows, System.currentTimeMillis() - start, null, truncated);
             }
-            return new QueryResult(columns, rows, System.currentTimeMillis() - start, null);
         } catch (SQLException e) {
             return new QueryResult(List.of(), List.of(), System.currentTimeMillis() - start, e.getMessage());
         }

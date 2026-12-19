@@ -72,9 +72,22 @@ public final class DataSources {
         config.setMinimumIdle(2);
         config.setPoolName("data-agent-" + kind.name().toLowerCase(Locale.ROOT));
         config.setConnectionTimeout(10_000);
-        // 只读分析场景：避免误写。
-        config.setReadOnly(kind != Kind.H2);
+        // 只读分析场景：所有数据库一视同仁，包括嵌入式库。
+        // 演示环境不该因为「是 H2」就失去只读保护。
+        config.setReadOnly(true);
         return new HikariDataSource(config);
+    }
+
+    /**
+     * 一个独立命名的内存 H2 数据源，供测试使用。
+     *
+     * <p>为什么每次都带名字：共享同一个内存库会让测试相互污染。
+     *
+     * @param name 数据库名
+     * @return 数据源
+     */
+    public static DataSource inMemory(String name) {
+        return pooled(Kind.H2, "jdbc:h2:mem:" + name + ";DB_CLOSE_DELAY=-1", "sa", "", 4);
     }
 
     /**
