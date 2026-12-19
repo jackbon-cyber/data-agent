@@ -41,7 +41,8 @@ public class IndependentReviewer implements BlindReviewer {
         }
 
         String conclusion = "查询返回 " + rerun.rowCount() + " 行数据，可复算。";
-        return new ReviewOpinion(Verdict.PASSED, conclusion, List.of("结果可复算"), "可进入报告");
+        return new ReviewOpinion(Verdict.PASSED, conclusion, List.of("结果可复算"), "可进入报告",
+                com.example.dataagent.generate.GeneratorAgent.conclude(null, rerun));
     }
 
     /** 比较列名与每行的值。 */

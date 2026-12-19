@@ -19,7 +19,6 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
 /**
  * 请求 ID、审计与限流的对外行为。
@@ -31,8 +30,10 @@ class RequestObservabilityTest {
 
     private static final String TOKEN = "acme-token";
 
-    @TempDir
-    Path auditDir;
+    // 不用 @TempDir：H2 文件库在 Windows 上会留下句柄，导致 JUnit 清理临时目录失败。
+    // 改用 target 下的独立目录，清理交给构建。
+    private final Path auditDir = Path.of("target", "observability-test",
+            java.util.UUID.randomUUID().toString());
 
     private AnalysisServer server;
     private int port;

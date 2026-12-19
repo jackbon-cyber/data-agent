@@ -3,7 +3,12 @@ package com.example.dataagent.generate;
 import com.example.dataagent.semantic.ContextPackage;
 import com.example.dataagent.semantic.MetricDefinition;
 import com.example.dataagent.semantic.SemanticRegistry;
+import com.example.dataagent.verify.AssertionType;
+import com.example.dataagent.verify.StructuredConclusion;
+import java.math.BigDecimal;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 把「提问 → 上下文 → 意图 → SQL → 执行 → 草稿结论」串起来。
@@ -58,6 +63,42 @@ public class GeneratorAgent {
         }
         List<String> tables = context.tables().isEmpty() ? List.of(intent.table()) : context.tables();
         return new AnalysisArtifact(question, sql, result, tables, conclusion);
+    }
+
+    /**
+     * 把结果整理成可被机器核对的结论。
+     *
+     * <p>数值取自结果的第一列可解析数值，维度取自第一列文本。
+     * 没有可解析数值时返回 null：没有数值的结论不可信。
+     *
+     * @param metricName 口径名
+     * @param result 执行结果
+     * @return 结构化结论；无法构造时为 null
+     */
+    public static StructuredConclusion conclude(String metricName, QueryResult result) {
+        if (result == null || result.failed() || result.isEmpty()) {
+            return null;
+        }
+        ResultRow first = result.rows().get(0);
+        Map<String, BigDecimal> values = new LinkedHashMap<>();
+        Map<String, String> dimensions = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> column : first.values().entrySet()) {
+            Object raw = column.getValue();
+            if (raw instanceof Number number) {
+                values.put(column.getKey(), new BigDecimal(number.toString()));
+            } else if (raw != null) {
+                try {
+                    values.put(column.getKey(), new BigDecimal(raw.toString()));
+                } catch (NumberFormatException notNumeric) {
+                    dimensions.putIfAbsent(column.getKey(), raw.toString());
+                }
+            }
+        }
+        if (values.isEmpty()) {
+            return null;
+        }
+        String text = "查询返回 " + result.rowCount() + " 行数据。";
+        return new StructuredConclusion(metricName, values, dimensions, AssertionType.EQUALS, text);
     }
 
     /**

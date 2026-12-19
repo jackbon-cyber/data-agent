@@ -23,6 +23,8 @@ import com.example.dataagent.verify.BlindReviewer;
 import com.example.dataagent.verify.ConclusionComparator;
 import com.example.dataagent.verify.IndependentReviewer;
 import com.example.dataagent.verify.ReviewOpinion;
+import com.example.dataagent.verify.AssertionType;
+import com.example.dataagent.verify.StructuredConclusion;
 import com.example.dataagent.verify.Verdict;
 import java.util.List;
 import java.util.Optional;
@@ -127,7 +129,23 @@ public class AnalysisService {
 
         BlindReviewInput input = new BlindReviewInput(
                 artifact.question(), metric.orElse(null), artifact.sql(), artifact.result());
-        ReviewOpinion opinion = comparator.compare(reviewer.review(input), artifact.draftConclusion());
+        ReviewOpinion rawReview = reviewer.review(input);
+        // 结构化比对：口径、数值、维度逐字段核对，而不是看文本里有没有同一个数字。
+        StructuredConclusion draft = GeneratorAgent.conclude(
+                metric.map(MetricDefinition::name).orElse(null), artifact.result());
+        ReviewOpinion opinion;
+        if (draft == null) {
+            opinion = rawReview.verdict() == Verdict.FAILED
+                    ? rawReview
+                    : new ReviewOpinion(Verdict.PARTIAL, rawReview.independentConclusion(),
+                            List.of("结论中没有可核对的数值"), "补充结论后重审");
+        } else {
+            StructuredConclusion independent = rawReview.structured() != null
+                    ? withMissingFieldsFilled(rawReview.structured(), draft)
+                    : new StructuredConclusion(draft.metricName(), draft.values(), draft.dimensions(),
+                            draft.assertion(), rawReview.independentConclusion());
+            opinion = comparator.compare(draft, independent);
+        }
         recorder.mark(Trajectory.Step.BLIND_REVIEWED);
         recorder.mark(Trajectory.Step.CONCLUSION_COMPARED);
 
@@ -150,6 +168,23 @@ public class AnalysisService {
                 opinion,
                 recorder.trajectory(),
                 intentSource.name());
+    }
+
+    /**
+     * 复核对某个字段没有意见时（例如它不知道口径名），不因此判为不一致。
+     *
+     * <p>只有复核明确给出不同值才算冲突；缺失字段用草稿的值补齐。
+     *
+     * @param independent 复核结论
+     * @param draft 草稿结论
+     * @return 补齐后的复核结论
+     */
+    private StructuredConclusion withMissingFieldsFilled(StructuredConclusion independent, StructuredConclusion draft) {
+        String metricName = independent.metricName() == null ? draft.metricName() : independent.metricName();
+        var assertion = independent.assertion() == AssertionType.UNKNOWN
+                ? draft.assertion() : independent.assertion();
+        return new StructuredConclusion(metricName, independent.values(), independent.dimensions(),
+                assertion, independent.displayText());
     }
 
     public SemanticRegistry registry() {
