@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 基线评测：把一组用例跑一遍，产出通过率与逐条结果。
@@ -56,6 +57,30 @@ public class BaselineEvaluator {
 
         public double passRate() {
             return total == 0 ? 0.0 : (double) passed / total;
+        }
+
+        /**
+         * 按难度分组的通过率。
+         *
+         * <p>为什么必须分组：合并数字会让 L1 的高分掩盖 L3 的全败。
+         *
+         * @param cases 参与评测的用例（与 outcomes 顺序一致）
+         * @return 难度 → 通过率
+         */
+        public Map<Difficulty, Double> passRateByDifficulty(List<EvalCase> cases) {
+            Map<Difficulty, int[]> counters = new java.util.LinkedHashMap<>();
+            for (int i = 0; i < Math.min(cases.size(), outcomes.size()); i++) {
+                Difficulty difficulty = cases.get(i).difficulty() == null ? Difficulty.L1 : cases.get(i).difficulty();
+                int[] counter = counters.computeIfAbsent(difficulty, ignored -> new int[2]);
+                counter[0]++;
+                if (outcomes.get(i).passed()) {
+                    counter[1]++;
+                }
+            }
+            Map<Difficulty, Double> rates = new java.util.EnumMap<>(Difficulty.class);
+            counters.forEach((difficulty, counter) ->
+                    rates.put(difficulty, counter[0] == 0 ? 0.0 : (double) counter[1] / counter[0]));
+            return rates;
         }
     }
 
@@ -135,6 +160,9 @@ public class BaselineEvaluator {
         if (metric != null && !metric.requiredFilters().isEmpty()) {
             steps.add(com.example.dataagent.trajectory.Trajectory.Step.REQUIRED_FILTER_CHECKED);
         }
+        // 盲审与比对是「可信」的来源，基线必须覆盖，否则它坏了也没人发现。
+        steps.add(com.example.dataagent.trajectory.Trajectory.Step.BLIND_REVIEWED);
+        steps.add(com.example.dataagent.trajectory.Trajectory.Step.CONCLUSION_COMPARED);
         return new com.example.dataagent.trajectory.Trajectory(steps);
     }
 

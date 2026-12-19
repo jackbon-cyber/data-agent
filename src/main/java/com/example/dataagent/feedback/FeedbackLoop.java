@@ -58,6 +58,10 @@ public class FeedbackLoop {
                     outcome.id());
             store.savePatch(tenant, patch);
             patches.add(patch);
+
+            // 同一失败同时登记为待审用例：批准前不参与通过率。
+            store.savePendingCase(tenant, new FeedbackStore.PendingCase(
+                    0, outcome.id(), null, null, null, "FAILED", false));
         }
         return new Outcome(saved, patches);
     }

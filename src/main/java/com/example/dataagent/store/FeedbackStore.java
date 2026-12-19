@@ -65,6 +65,19 @@ public class FeedbackStore {
             // 老库升级：补上 tenant 列，避免既有数据丢失。
             addTenantColumnIfMissing(connection, "case_record");
             addTenantColumnIfMissing(connection, "rule_patch");
+            // 回流产生的评测用例：先待审，批准后才参与通过率。
+            statement.execute("""
+                    create table if not exists pending_case (
+                      id bigint auto_increment primary key,
+                      tenant varchar(64) default 'default',
+                      question clob,
+                      metric varchar(128),
+                      table_name varchar(128),
+                      dimension varchar(128),
+                      expected_verdict varchar(16),
+                      approved boolean default false,
+                      created_at timestamp default current_timestamp)
+                    """);
         } catch (SQLException e) {
             throw new IllegalStateException("初始化存储失败", e);
         }
@@ -254,5 +267,96 @@ public class FeedbackStore {
     /** 存储文件是否存在（用于测试）。 */
     public boolean exists() {
         return Files.exists(Path.of(jdbcUrl.replace("jdbc:h2:file:", "").split(";")[0]));
+    }
+
+    /**
+     * 一条待审评测用例。
+     *
+     * @param id 主键
+     * @param question 提问
+     * @param metric 指标
+     * @param table 表
+     * @param dimension 维度
+     * @param expectedVerdict 期望判定
+     * @param approved 是否已批准
+     */
+    public record PendingCase(long id, String question, String metric, String table, String dimension,
+                              String expectedVerdict, boolean approved) {
+    }
+
+    /**
+     * 保存一条待审用例。
+     *
+     * @param tenant 租户
+     * @param pending 用例
+     */
+    public void savePendingCase(String tenant, PendingCase pending) {
+        String sql = "insert into pending_case (tenant, question, metric, table_name, dimension, expected_verdict) "
+                + "values (?,?,?,?,?,?)";
+        try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, tenant);
+            statement.setString(2, pending.question());
+            statement.setString(3, pending.metric());
+            statement.setString(4, pending.table());
+            statement.setString(5, pending.dimension());
+            statement.setString(6, pending.expectedVerdict());
+            statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("保存待审用例失败", e);
+        }
+    }
+
+    /**
+     * 读取某租户的全部待审用例。
+     *
+     * @param tenant 租户
+     * @return 用例
+     */
+    public List<PendingCase> loadPendingCases(String tenant) {
+        List<PendingCase> cases = new ArrayList<>();
+        String sql = "select id, question, metric, table_name, dimension, expected_verdict, approved "
+                + "from pending_case where tenant = ? order by id";
+        try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, tenant);
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    cases.add(new PendingCase(rs.getLong("id"), rs.getString("question"),
+                            rs.getString("metric"), rs.getString("table_name"),
+                            rs.getString("dimension"), rs.getString("expected_verdict"),
+                            rs.getBoolean("approved")));
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("读取待审用例失败", e);
+        }
+        return cases;
+    }
+
+    /**
+     * 批准一条待审用例。
+     *
+     * @param tenant 租户
+     * @param id 主键
+     * @return 是否更新成功
+     */
+    public boolean approvePendingCase(String tenant, long id) {
+        String sql = "update pending_case set approved = true where id = ? and tenant = ?";
+        try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setLong(1, id);
+            statement.setString(2, tenant);
+            return statement.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IllegalStateException("批准待审用例失败", e);
+        }
+    }
+
+    /**
+     * 读取已批准的用例，只有它们参与通过率。
+     *
+     * @param tenant 租户
+     * @return 已批准的用例
+     */
+    public List<PendingCase> loadApprovedCases(String tenant) {
+        return loadPendingCases(tenant).stream().filter(PendingCase::approved).toList();
     }
 }
