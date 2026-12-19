@@ -8,6 +8,10 @@ import com.example.dataagent.generate.TemplateSqlGenerator;
 import com.example.dataagent.llm.ChatClient;
 import com.example.dataagent.llm.LlmConfig;
 import com.example.dataagent.generate.LlmSqlGenerator;
+import com.example.dataagent.intent.ExplicitIntentResolver;
+import com.example.dataagent.intent.IntentResolver;
+import com.example.dataagent.intent.LlmIntentResolver;
+import com.example.dataagent.intent.ValidatedIntentResolver;
 import com.example.dataagent.semantic.SemanticRegistry;
 import com.example.dataagent.verify.BlindReviewer;
 import com.example.dataagent.verify.IndependentReviewer;
@@ -31,7 +35,15 @@ public final class Wiring {
             QueryExecutor executor,
             SqlGenerator sqlGenerator,
             BlindReviewer reviewer,
-            String modelLabel) {
+            String modelLabel,
+            ChatClient chatClient) {
+        /** 有模型时用 LLM 解析意图并强制过本体验证，否则用显式参数。 */
+        public IntentResolver intentResolver() {
+            if (chatClient == null) {
+                return new ExplicitIntentResolver();
+            }
+            return new ValidatedIntentResolver(registry, new LlmIntentResolver(registry, chatClient));
+        }
     }
 
     /**
@@ -48,11 +60,11 @@ public final class Wiring {
             LlmConfig config = LlmConfig.fromEnvironment();
             ChatClient client = new ChatClient(config);
             return new Runtime(registry, executor,
-                    new LlmSqlGenerator(client), new LlmReviewer(client, executor), config.model());
+                    new LlmSqlGenerator(client), new LlmReviewer(client, executor), config.model(), client);
         } catch (IllegalStateException missingConfig) {
             // 没有密钥时退回离线实现，并在标签里说明，避免让人误以为调了模型。
             return new Runtime(registry, executor,
-                    new TemplateSqlGenerator(), new IndependentReviewer(executor), "offline");
+                    new TemplateSqlGenerator(), new IndependentReviewer(executor), "offline", null);
         }
     }
 }

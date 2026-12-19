@@ -9,6 +9,10 @@ import com.example.dataagent.generate.QueryIntent;
 import com.example.dataagent.generate.QueryResult;
 import com.example.dataagent.generate.SqlGenerator;
 import com.example.dataagent.generate.TemplateSqlGenerator;
+import com.example.dataagent.intent.ExplicitIntentResolver;
+import com.example.dataagent.intent.IntentResolver;
+import com.example.dataagent.intent.IntentSource;
+import com.example.dataagent.intent.ResolvedIntent;
 import com.example.dataagent.semantic.ContextAssembler;
 import com.example.dataagent.semantic.MetricDefinition;
 import com.example.dataagent.semantic.SemanticRegistry;
@@ -37,6 +41,7 @@ public class AnalysisService {
     private final BlindReviewer reviewer;
     private final ConclusionComparator comparator = new ConclusionComparator();
     private SqlGenerator sqlGenerator = new TemplateSqlGenerator();
+    private IntentResolver intentResolver = new ExplicitIntentResolver();
 
     public AnalysisService(SemanticRegistry registry, QueryExecutor executor, BlindReviewer reviewer) {
         this.registry = registry;
@@ -59,6 +64,15 @@ public class AnalysisService {
     }
 
     /**
+     * 设置意图解析器。
+     *
+     * @param intentResolver 解析器
+     */
+    public void useIntentResolver(IntentResolver intentResolver) {
+        this.intentResolver = intentResolver;
+    }
+
+    /**
      * 分析一个提问。
      *
      * @param question 提问
@@ -71,17 +85,19 @@ public class AnalysisService {
     public AnalysisResponse analyze(
             String question, String metricName, String table, String dimension, List<String> filters) {
         TrajectoryRecorder recorder = new TrajectoryRecorder();
-        QueryIntent intent = new QueryIntent(
+        QueryIntent explicit = new QueryIntent(
                 metricName, table, dimension, filters, registry.columns(table));
+        ResolvedIntent resolved = intentResolver.resolve(question, explicit);
+        QueryIntent intent = resolved.intent();
         recorder.mark(Trajectory.Step.INTENT_RESOLVED);
 
         ContextAssembler assembler = new ContextAssembler(registry);
         var context = assembler.assemble(question);
         recorder.mark(Trajectory.Step.CONTEXT_ASSEMBLED);
 
-        Optional<MetricDefinition> metric = metricName == null
+        Optional<MetricDefinition> metric = intent.metric() == null
                 ? Optional.empty()
-                : registry.metric(metricName);
+                : registry.metric(intent.metric());
 
         GeneratorAgent generator = new GeneratorAgent(registry, sqlGenerator, executor);
         String sql = generator.generateSql(question, intent, context);
@@ -98,7 +114,7 @@ public class AnalysisService {
             AnalysisArtifact blocked = new AnalysisArtifact(
                     question, sql, new QueryResult(List.of(), List.of(), 0, null), context.tables(), null);
             return respond(blocked, metric, before, new ReviewOpinion(
-                    Verdict.FAILED, null, before.reasons(), "修正 SQL 后重试"), recorder);
+                    Verdict.FAILED, null, before.reasons(), "修正 SQL 后重试"), recorder, resolved.source());
         }
 
         AnalysisArtifact artifact = generator.execute(question, sql, intent, context);
@@ -115,7 +131,7 @@ public class AnalysisService {
         recorder.mark(Trajectory.Step.BLIND_REVIEWED);
         recorder.mark(Trajectory.Step.CONCLUSION_COMPARED);
 
-        return respond(artifact, metric, gateResult, opinion, recorder);
+        return respond(artifact, metric, gateResult, opinion, recorder, resolved.source());
     }
 
     private AnalysisResponse respond(
@@ -123,7 +139,8 @@ public class AnalysisService {
             Optional<MetricDefinition> metric,
             GateResult gateResult,
             ReviewOpinion opinion,
-            TrajectoryRecorder recorder) {
+            TrajectoryRecorder recorder,
+            IntentSource intentSource) {
         return AnalysisResponse.from(
                 artifact,
                 metric.map(MetricDefinition::name).orElse(null),
@@ -131,7 +148,8 @@ public class AnalysisService {
                 metric.map(MetricDefinition::requiredFilters).orElse(List.of()),
                 gateResult,
                 opinion,
-                recorder.trajectory());
+                recorder.trajectory(),
+                intentSource.name());
     }
 
     public SemanticRegistry registry() {

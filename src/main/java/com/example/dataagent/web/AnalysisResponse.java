@@ -28,8 +28,9 @@ import java.util.List;
  * @param reviewConclusion 复核者独立结论
  * @param reviewReasons 复核理由
  * @param nextAction 建议下一步
- * @param trusted 是否可作为可信报告
- * @param trajectory 执行轨迹中的步骤
+     * @param trusted 是否可作为可信报告
+     * @param trajectory 执行轨迹中的步骤
+     * @param intentSource 意图来源：由模型解析还是显式参数
  */
 public record AnalysisResponse(
         String question,
@@ -48,7 +49,8 @@ public record AnalysisResponse(
         List<String> reviewReasons,
         String nextAction,
         boolean trusted,
-        List<String> trajectory) {
+        List<String> trajectory,
+        String intentSource) {
 
     /**
      * 由各层结果装配。
@@ -60,6 +62,7 @@ public record AnalysisResponse(
      * @param gate 门禁结论
      * @param opinion 复核结论
      * @param trajectory 执行轨迹
+     * @param intentSource 意图来源
      * @return 响应
      */
     public static AnalysisResponse from(
@@ -69,7 +72,8 @@ public record AnalysisResponse(
             List<String> requiredFilters,
             GateResult gate,
             ReviewOpinion opinion,
-            com.example.dataagent.trajectory.Trajectory trajectory) {
+            com.example.dataagent.trajectory.Trajectory trajectory,
+            String intentSource) {
         QueryResult result = artifact.result();
         List<List<Object>> rows = result.rows().stream()
                 .map(row -> row.values().values().stream().map(value -> (Object) value).toList())
@@ -93,6 +97,7 @@ public record AnalysisResponse(
                 opinion.reasons(),
                 opinion.nextAction(),
                 trusted,
-                trajectory.steps().stream().map(Enum::name).toList());
+                trajectory.steps().stream().map(Enum::name).toList(),
+                intentSource);
     }
 }

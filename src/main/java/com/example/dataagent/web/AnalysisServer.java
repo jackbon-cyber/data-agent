@@ -113,6 +113,7 @@ public final class AnalysisServer {
         Wiring.Runtime runtime = Wiring.create();
         AnalysisService service = new AnalysisService(runtime.registry(), runtime.executor(), runtime.reviewer());
         service.useGenerator(runtime.sqlGenerator());
+        service.useIntentResolver(runtime.intentResolver());
         TenantAuth auth = new TenantAuth(
                 System.getenv("API_TOKENS"), System.getenv().getOrDefault("API_TOKEN", "dev-token"));
         String feedbackPath = System.getenv().getOrDefault("FEEDBACK_DB", "target/eval/feedback");
