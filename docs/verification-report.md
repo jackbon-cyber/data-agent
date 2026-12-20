@@ -1,23 +1,29 @@
 # 验证报告
 
-最近更新：2026-12-18　工具链：JDK 21.0.13（Temurin）、Maven 3.9.2、PostgreSQL 16.16
+最近更新：2026-12-19　工具链：JDK 21.0.13（Temurin）、Maven 3.9.2、PostgreSQL 16.16
 
 ## 一、自动化测试
 
-`mvn test` → **184 个测试全部通过**（连真实 PostgreSQL 16 时 0 跳过；不设 `TEST_PG_URL` 时 6 条数据库类测试跳过）。
+`mvn test` → **224 个测试全部通过**（设 `TEST_PG_URL` 连真实 PostgreSQL 16 时 **0 跳过**）。
+前端联调（Playwright + 真实 Chrome + 真实模型）→ **7 个用例全部通过**。
 
-本轮新增（harden-production-boundaries）：
+本轮新增（production-readiness-gaps）：
 
 | 能力 | 验证方式 |
 |---|---|
-| 只读硬边界 | 参数化用例覆盖 SELECT/CTE/UNION 放行与 UPDATE/DELETE/INSERT/DROP/TRUNCATE/MERGE/多语句/不可解析拒绝；超时与行数截断 |
-| 缺强制过滤不执行 | 计数数据源证明连接被取用 **0 次**，轨迹含 `SQL_BLOCKED` 且不含 `SQL_EXECUTED` |
-| 租户本体隔离 | 双租户共存、跨租户不可见、非法定义仍被拒绝 |
-| 本体装载 | 文件装载、缺粒度关系被拒、数据库覆盖文件、非法行不污染旧值 |
-| 意图解析 | 编造指标/列被拒、模型失败回退显式参数、无显式参数时明确失败 |
-| 请求 ID / 审计 / 限流 | 响应头回显与生成、审计含请求 ID 且不含令牌、401 不扣额度、429 + `Retry-After`、租户互不影响 |
-| 结构化比对 | 容差内等价、超容差、口径不同、维度不同、相同数字不同口径不通过 |
-| L3 评测 | 基线轨迹含盲审与比对、按难度分组通过率、待审用例批准前不计分、跨租户不能审批 |
+| 租户贯穿到语义层 | 双租户同名不同维度：各自生效、跨租户的列被拒；空/缺失租户抛「缺少租户上下文」而不是回落到 `default` |
+| 架构守卫 | 扫描 `web`/`generate`/`intent`/`semantic`，禁止调用 `SemanticRegistry` 的无租户重载；守卫自身有「必须能抓到违规」的自检 |
+| 独立结构化复核 | 复核只给文本 → `PARTIAL` 并指出缺结构化结论；复核缺数值 → `PARTIAL`；真正一致 → `PASSED` 且可信 |
+| 结构化解析 | 代码块与前后解释可解析；嵌套对象不被截断；`"约 12%"` 不被猜成 12（宁可为 null） |
+| 双向数值核对 | 草稿多出复核未核对的数值 → `PARTIAL`，而不是「复核没反对就算过」 |
+| 运行配置生效 | 逐个变量断言被读到；零/负数/非数字被拒且消息含变量名；空值回落默认 |
+| 请求健壮性 | 未预期异常 → 500 且带请求 ID、不含内部细节、必定写审计；请求体超限 → 413 且生成器一次都没被调用；非法 JSON → 400 而不是连接重置；停机后端口可重新绑定 |
+| 本体装载 | 文件装载后指标可见且演示本体仍在；文件不存在在启动时报错；`QUERY_*` 真的进入执行器 |
+
+本轮修复的真实缺陷：`Wiring` 改用真实数据源后未再装载演示数据，
+导致服务能启动、单元测试全绿，但每个请求都因「表不存在」失败；
+新增 `WiringOntologyTest.wiredRuntimeCanActuallyAnswerAQuestion` 用装配出的真实服务跑一次完整分析来锁住它。
+
 
 | 测试类 | 覆盖的重点 |
 |---|---|
@@ -30,7 +36,7 @@
 | `EvaluationSetTest` | 部分通过仍算错题；两轮通过率低于单轮；未批准规则不生效 |
 | `FeedbackLoopTest` | 只有失败回流；规则待审批；按原因归类 |
 | `FeedbackStoreTest` | **重启后错题仍在**；未批准规则不被加载 |
-| `DataSourcesTest` | 连接池可用；按 URL 推断数据库种类 |
+| `DataSourcesTest` | 连接池上限来自配置；按 URL 推断数据库种类 |
 | `PostgresIntegrationTest` | **真实 PostgreSQL 上建表、装载、查询** |
 | `RealBackendE2ETest` | **真实 PostgreSQL + 真实 HTTP 端口**；先断言连的确实是 PostgreSQL |
 | `TenantAuthTest` | 令牌映射租户；错误/缺失/前缀令牌被拒；无令牌拒绝启动 |
@@ -39,7 +45,13 @@
 | `TrajectoryTest` | 步骤记录；**执行失败不记录「已执行」** |
 | `EvaluationDiscriminationTest` | **评测集有区分度**：漏掉强制过滤的生成器通过率必须下降 |
 | `BaselineComparisonTest` | 无基线不可比；下降判回退并阻断 |
-| `AnalysisServiceTest` | 只有门禁与复核都放行才可信 |
+| `AnalysisServiceTest` | 只有门禁与复核都放行才可信；复核只有文本或缺数值时判部分通过 |
+| `TenantContextTest` | 租户贯穿：同名不同维度各自生效；缺失租户被拒；旧签名兼容 |
+| `TenantPropagationArchTest` | 在线路径不得调用无租户重载，且守卫自身能抓到违规 |
+| `RuntimeConfigurationTest` | 文档宣称的每个变量都被读到；非法值带变量名报错 |
+| `AnalysisServerResilienceTest` | 500/413/400 的审计与请求 ID；超限不进业务；停机释放端口 |
+| `WiringOntologyTest` | 本体文件真的被装载；装配出的服务真的能回答一次提问 |
+| `ConclusionParserTest` | 外层容错、内容严格：不把非数字猜成数字 |
 | `EndToEndTest` | 全链路；**关掉门禁/盲审后质量确实下降** |
 | `EvaluationFeedbackEndToEndTest` | 失败用例真的流回存储并生成待审批规则 |
 | `ToolchainSmokeTest` | H2 可执行、AST 可解析 |
@@ -96,7 +108,10 @@
 
 - 基线用例扩到 14 条（含 2 条 L2），但**真实模型仍未出现过失败**，
   区分度已由注入缺陷的测试证明，尚待真实缺陷暴露。
-- 结论比较只比对数字是否出现，是启发式，不是语义等价。
 - 只有通过列表的评测，缺少 L3 开放探索型用例。
 - 示例数据是手写小样本。
-- 无审计日志与速率限制。
+- 限流是单实例内存态，多实例部署时每个实例各有一份额度。
+- 没有健康检查端点与指标暴露；审计日志不做轮转。
+- 没有分布式追踪，只有请求 ID 与审计日志。
+- 结论比较仍以「同一批结构化字段」为准，不是语义等价证明；
+  复核模型不给结构化结论时只能是 `PARTIAL`。

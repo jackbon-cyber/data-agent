@@ -33,6 +33,8 @@ public final class AnalysisServer {
     private final FeedbackStore store;
     private final AuditLog auditLog;
     private final RateLimiter rateLimiter;
+    private final int maxRequestBytes;
+    private final int shutdownGraceSeconds;
     private int port;
     private HttpsConfig httpsConfig;
     private HttpServer running;
@@ -63,7 +65,7 @@ public final class AnalysisServer {
     }
 
     /**
-     * 构造服务，显式给出审计与限流。
+     * 构造服务，显式给出审计与限流（默认请求体上限与停机宽限期）。
      *
      * @param service 分析服务
      * @param auth 多租户鉴权
@@ -74,12 +76,34 @@ public final class AnalysisServer {
      */
     public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store,
                           AuditLog auditLog, RateLimiter rateLimiter) {
+        this(service, auth, port, store, auditLog, rateLimiter,
+                RuntimeConfiguration.DEFAULT_MAX_REQUEST_BYTES,
+                RuntimeConfiguration.DEFAULT_SHUTDOWN_GRACE_SECONDS);
+    }
+
+    /**
+     * 构造服务，显式给出全部运行参数。
+     *
+     * @param service 分析服务
+     * @param auth 多租户鉴权
+     * @param port 端口，0 表示随机可用端口
+     * @param store 规则与错题的存储
+     * @param auditLog 审计日志
+     * @param rateLimiter 限流
+     * @param maxRequestBytes 请求体最大字节数
+     * @param shutdownGraceSeconds 停机宽限秒数
+     */
+    public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store,
+                          AuditLog auditLog, RateLimiter rateLimiter,
+                          int maxRequestBytes, int shutdownGraceSeconds) {
         this.service = service;
         this.auth = auth;
         this.port = port;
         this.store = store;
         this.auditLog = auditLog;
         this.rateLimiter = rateLimiter;
+        this.maxRequestBytes = maxRequestBytes;
+        this.shutdownGraceSeconds = shutdownGraceSeconds;
     }
 
     /** 实际监听的端口，便于测试用随机端口。 */
@@ -121,19 +145,29 @@ public final class AnalysisServer {
     }
 
     /**
-     * 停止。
+     * 优雅停机：先停止接收，再等待在途请求，最后强制关闭线程池。
      *
-     * <p>不提供停止就只能靠进程退出，测试里会泄漏端口与线程，
-     * 灰度发布时也无法优雅下线。
+     * <p>为什么不能直接 {@code stop(0)} + {@code shutdownNow}：
+     * 正在跑的分析会被拦腰截断，调用方拿到的是连接重置而不是结果，
+     * 而这次分析的成本（查询、模型调用）已经付过了。
      */
     public void stop() {
         if (running != null) {
-            running.stop(0);
+            // 参数是「等待多少秒后关闭监听」：给了宽限期，在途请求才能写完响应。
+            running.stop(shutdownGraceSeconds);
             running = null;
         }
         if (executor != null) {
-            // 不关线程池，JVM 会一直等着这 8 个非守护线程。
-            executor.shutdownNow();
+            executor.shutdown();
+            try {
+                if (!executor.awaitTermination(shutdownGraceSeconds, java.util.concurrent.TimeUnit.SECONDS)) {
+                    // 宽限期已过仍有任务：只能强制中断，避免进程无法退出。
+                    executor.shutdownNow();
+                }
+            } catch (InterruptedException e) {
+                executor.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
             executor = null;
         }
     }
@@ -145,7 +179,9 @@ public final class AnalysisServer {
      * @throws IOException 启动失败
      */
     public static void main(String[] args) throws IOException {
-        Wiring.Runtime runtime = Wiring.create();
+        // 配置先于一切组件：非法配置必须在开端口之前失败。
+        RuntimeConfiguration configuration = RuntimeConfiguration.fromEnvironment();
+        Wiring.Runtime runtime = Wiring.create(configuration);
         AnalysisService service = new AnalysisService(runtime.registry(), runtime.executor(), runtime.reviewer());
         service.useGenerator(runtime.sqlGenerator());
         service.useIntentResolver(runtime.intentResolver());
@@ -154,10 +190,18 @@ public final class AnalysisServer {
         String feedbackPath = System.getenv().getOrDefault("FEEDBACK_DB", "target/eval/feedback");
         System.out.println("模型：" + runtime.modelLabel());
         System.out.println("租户：" + auth.tenants());
-        new AnalysisServer(service, auth, 8080,
-                new FeedbackStore(java.nio.file.Path.of(feedbackPath)))
-                .withHttps(HttpsConfig.fromEnvironment())
-                .start();
+        System.out.println("限流：" + configuration.rateLimitPerMinute() + " 次/分钟/租户，审计目录："
+                + configuration.auditLogDirectory());
+        AnalysisServer server = new AnalysisServer(service, auth, 8080,
+                new FeedbackStore(java.nio.file.Path.of(feedbackPath)),
+                new AuditLog(configuration.auditLogDirectory()),
+                new RateLimiter(configuration.rateLimitPerMinute()),
+                configuration.maxRequestBytes(),
+                configuration.shutdownGraceSeconds())
+                .withHttps(HttpsConfig.fromEnvironment());
+        server.start();
+        // 注册停机钩子：收到 SIGTERM 时先停止接收，再等在途请求结束。
+        Runtime.getRuntime().addShutdownHook(new Thread(server::stop, "data-agent-shutdown"));
     }
 
     private void handleAnalyze(HttpExchange exchange) throws IOException {
@@ -193,7 +237,30 @@ public final class AnalysisServer {
             return;
         }
 
-        JsonNode body = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
+        // 先看声明长度，再看实际字节：声明可以撒谎，实际读取才是真的。
+        long declaredLength = parseContentLength(exchange.getRequestHeaders().getFirst("Content-Length"));
+        if (declaredLength > maxRequestBytes) {
+            sendTooLarge(exchange, requestId, tenant, startedAt, declaredLength);
+            return;
+        }
+        byte[] rawBody;
+        try (java.io.InputStream in = exchange.getRequestBody()) {
+            rawBody = readAtMost(in, maxRequestBytes);
+        }
+        if (rawBody == null) {
+            sendTooLarge(exchange, requestId, tenant, startedAt, -1L);
+            return;
+        }
+
+        JsonNode body;
+        try {
+            body = MAPPER.readTree(rawBody);
+        } catch (IOException malformed) {
+            auditLog.record(new AuditLog.Entry(requestId, tenant, null, null, false, null, false,
+                    System.currentTimeMillis() - startedAt, 400, "请求体不是合法 JSON"));
+            sendJson(exchange, 400, Map.of("error", "请求体不是合法 JSON", "requestId", requestId));
+            return;
+        }
         List<String> filters = new ArrayList<>();
         if (body.has("filters") && body.get("filters").isArray()) {
             body.get("filters").forEach(node -> filters.add(node.asText()));
@@ -202,6 +269,7 @@ public final class AnalysisServer {
         String table = body.path("table").asText(com.example.dataagent.demo.DemoOntology.tableOf(metric));
         try {
             AnalysisResponse response = service.analyze(
+                    tenant,
                     body.path("question").asText(""),
                     metric,
                     table,
@@ -218,11 +286,72 @@ public final class AnalysisServer {
             auditLog.record(new AuditLog.Entry(requestId, tenant, metric, null, false, null, false,
                     System.currentTimeMillis() - startedAt, 400, e.getMessage()));
             sendJson(exchange, 400, Map.of("error", String.valueOf(e.getMessage()), "requestId", requestId));
+        } catch (RuntimeException unexpected) {
+            // 兜底：任何未预期异常都必须留下审计与请求 ID。
+            // 为什么不返回堆栈：堆栈会泄露内部路径与类名给调用方，只留在服务端日志。
+            System.err.println("请求 " + requestId + " 失败：" + unexpected);
+            unexpected.printStackTrace();
+            auditLog.record(new AuditLog.Entry(requestId, tenant, metric, null, false, null, false,
+                    System.currentTimeMillis() - startedAt, 500,
+                    unexpected.getClass().getSimpleName() + ": " + unexpected.getMessage()));
+            sendJson(exchange, 500, Map.of("error", "服务内部错误", "requestId", requestId));
         }
     }
 
+    /** 解析 Content-Length；缺失或非法时返回 -1。 */
+    private long parseContentLength(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return -1L;
+        }
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException e) {
+            return -1L;
+        }
+    }
+
+    /**
+     * 最多读取 {@code limit} 字节。
+     *
+     * <p>为什么多读一个字节：正好读满 limit 时无法区分「刚好」与「还有更多」，
+     * 多读一个字节才能确定是否超限。
+     *
+     * @param in 输入流
+     * @param limit 上限
+     * @return 内容；超限时为 null
+     */
+    private byte[] readAtMost(java.io.InputStream in, int limit) throws IOException {
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[8192];
+        int read;
+        while ((read = in.read(chunk)) != -1) {
+            if (buffer.size() + read > limit) {
+                return null;
+            }
+            buffer.write(chunk, 0, read);
+        }
+        return buffer.toByteArray();
+    }
+
+    private void sendTooLarge(HttpExchange exchange, String requestId, String tenant,
+                              long startedAt, long declaredLength) throws IOException {
+        String reason = declaredLength >= 0
+                ? "请求体过大：" + declaredLength + " 字节，上限 " + maxRequestBytes
+                : "请求体过大，上限 " + maxRequestBytes;
+        auditLog.record(new AuditLog.Entry(requestId, tenant, null, null, false, null, false,
+                System.currentTimeMillis() - startedAt, 413, reason));
+        sendJson(exchange, 413, Map.of("error", "请求体过大", "limit", maxRequestBytes, "requestId", requestId));
+    }
+
     private void handleOntology(HttpExchange exchange) throws IOException {
-        sendJson(exchange, 200, service.registry().metricNames());
+        Optional<TenantAuth.Identity> identity =
+                auth.authenticate(exchange.getRequestHeaders().getFirst("Authorization"));
+        if (identity.isEmpty()) {
+            sendJson(exchange, 401, Map.of("error", "未授权"));
+            return;
+        }
+        // 元数据也要按租户返回：全局返回等于泄露其他租户的口径名。
+        sendJson(exchange, 200, service.registry().metricNames(identity.get().tenant()));
     }
 
     /**

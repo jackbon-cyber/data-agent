@@ -58,6 +58,20 @@ java -cp "target/classes;$(Get-Content cp.txt)" com.example.dataagent.web.Analys
 
 未设置模型变量时自动退回离线实现（模板生成 + 重跑比对），界面与测试仍可运行。
 
+常用运行配置（全部为环境变量，非法值启动即失败）：
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `RATE_LIMIT_PER_MINUTE` | 60 | 每租户每分钟请求上限 |
+| `AUDIT_LOG_DIR` | `target/audit` | 审计日志目录，按天写 `.jsonl` |
+| `QUERY_TIMEOUT_SECONDS` / `QUERY_MAX_ROWS` | 30 / 1000 | 单条查询的超时与行数上限 |
+| `DB_POOL_SIZE` | 10 | 连接池上限 |
+| `MAX_REQUEST_BYTES` | 1048576 | 请求体上限，超限返回 413 |
+| `SHUTDOWN_GRACE_SECONDS` | 20 | 停机时等待在途请求的秒数 |
+| `ONTOLOGY_FILE` | — | 外部本体 JSON，叠加在内置演示本体之上 |
+
+完整列表见 `docs/deployment.md`。
+
 ## 数据库
 
 默认 H2（演示与测试）。生产请用 PostgreSQL 或 MySQL：
@@ -96,8 +110,10 @@ java -cp "target/classes;$(Get-Content cp.txt)" com.example.dataagent.eval.Basel
 ```
 
 返回 SQL、结果、门禁结论、复核判定与 `trusted`（仅当门禁与复核都放行时为 `true`）。
+每个响应都带 `X-Request-Id`，可用于在审计日志里定位这次调用。
 
 未知指标返回 `400` 并说明原因，不会退化成 `select *`。
+请求体超限返回 `413`，超限流返回 `429`（带 `Retry-After`），未预期错误返回 `500`（含 `requestId`，不含堆栈）。
 
 ## 前端
 

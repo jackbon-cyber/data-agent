@@ -20,9 +20,16 @@ public class LlmReviewer implements BlindReviewer {
             你是独立的复核者。你会收到：原始问题、指标口径、SQL、查询结果。
             你的职责：
             1. 判断这组数据能否回答该问题。
-            2. 用一句话独立给出结论，只陈述数据支持的事实，给出具体数字。
-            3. 不得臆测原因，不得夸大。
-            输出格式：第一行 结论，第二行起 依据（每条一行）。
+            2. 只依据给你的四样材料，独立给出结论，不得臆测原因，不得夸大。
+            3. 必须输出一个 JSON 对象，不要输出其他文字，不要用代码块包裹。
+
+            JSON 字段：
+            - "metricName"：指标口径名，必须与给你的口径名完全一致。
+            - "values"：对象，键是结果里的列名，值是你在结果中核对到的数值。
+            - "dimensions"：对象，键是结果里的列名，值是维度取值（文本）。
+            - "assertion"：枚举，取 DECREASE / INCREASE / TOP_SHARE / EQUALS / UNKNOWN。
+              仅当数据本身支持趋势或占比时才用前三种；只是陈述数值时用 EQUALS。
+            - "conclusion"：一句话结论，必须包含具体数字。
             """;
 
     private final ChatClient client;
@@ -68,16 +75,30 @@ public class LlmReviewer implements BlindReviewer {
                 renderRows(rerun));
 
         String answer = client.complete(SYSTEM_PROMPT, prompt);
-        List<String> lines = answer.lines().filter(line -> !line.isBlank()).toList();
-        String conclusion = lines.isEmpty() ? "" : lines.get(0);
+        StructuredConclusion structured = ConclusionParser.parse(answer, input.metric());
+        if (structured == null) {
+            // 解析失败时保留原文，结构化结论为 null：上层据此判 PARTIAL，
+            // 而不是拿草稿字段补齐。
+            return new ReviewOpinion(Verdict.PARTIAL, firstLine(answer),
+                    List.of("复核输出无法解析为结构化结论", "原文：" + abbreviate(answer)),
+                    "要求复核按 JSON 格式重新输出");
+        }
         List<String> reasons = new ArrayList<>();
-        for (int i = 1; i < lines.size(); i++) {
-            reasons.add(lines.get(i));
+        reasons.add("结果可复算");
+        if (input.metric() != null && structured.metricName() != null
+                && !input.metric().name().equals(structured.metricName())) {
+            reasons.add("复核给出的口径名与请求不一致：" + structured.metricName());
         }
-        if (reasons.isEmpty()) {
-            reasons.add("结果可复算");
-        }
-        return new ReviewOpinion(Verdict.PASSED, conclusion, reasons, "可进入报告");
+        return new ReviewOpinion(Verdict.PASSED, structured.displayText(), reasons, "可进入报告", structured);
+    }
+
+    private String firstLine(String answer) {
+        return answer == null ? "" : answer.lines().filter(line -> !line.isBlank()).findFirst().orElse("");
+    }
+
+    private String abbreviate(String answer) {
+        String text = answer == null ? "" : answer.strip();
+        return text.length() <= 200 ? text : text.substring(0, 200) + "…";
     }
 
     private String renderRows(QueryResult result) {

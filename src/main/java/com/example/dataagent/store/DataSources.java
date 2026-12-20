@@ -40,6 +40,22 @@ public final class DataSources {
      * @return 带连接池的数据源
      */
     public static DataSource fromEnvironment() {
+        return fromEnvironment(DEFAULT_POOL_SIZE);
+    }
+
+    /** 未配置池大小时的默认上限。 */
+    public static final int DEFAULT_POOL_SIZE = 10;
+
+    /**
+     * 从环境变量装配数据源，连接池上限由调用方给定。
+     *
+     * <p>为什么池大小要能注入：它是运行配置的一部分，
+     * 写死在这里会让 {@code DB_POOL_SIZE} 这类变量变成摆设。
+     *
+     * @param poolSize 连接池上限，必须为正
+     * @return 带连接池的数据源
+     */
+    public static DataSource fromEnvironment(int poolSize) {
         Kind kind = Kind.valueOf(
                 System.getenv().getOrDefault("DB_KIND", "H2").toUpperCase(Locale.ROOT));
         String url = System.getenv("DB_URL");
@@ -50,7 +66,12 @@ public final class DataSources {
             // 没有显式配置时退回内存库，保证演示与测试可运行。
             url = "jdbc:h2:mem:dataagent;DB_CLOSE_DELAY=-1";
         }
-        return pooled(kind, url, user, password, kind == Kind.H2 ? 10 : 20);
+        return pooled(kind, url, user, password, poolSize);
+    }
+
+    /** 各数据库种类的默认池上限。 */
+    private static int defaultPoolSize() {
+        return 10;
     }
 
     /**

@@ -23,7 +23,6 @@ import com.example.dataagent.verify.BlindReviewer;
 import com.example.dataagent.verify.ConclusionComparator;
 import com.example.dataagent.verify.IndependentReviewer;
 import com.example.dataagent.verify.ReviewOpinion;
-import com.example.dataagent.verify.AssertionType;
 import com.example.dataagent.verify.StructuredConclusion;
 import com.example.dataagent.verify.Verdict;
 import java.util.List;
@@ -40,7 +39,7 @@ public class AnalysisService {
     private final SemanticRegistry registry;
     private final QueryExecutor executor;
     private final SqlGate gate = new SqlGate();
-    private final BlindReviewer reviewer;
+    private BlindReviewer reviewer;
     private final ConclusionComparator comparator = new ConclusionComparator();
     private SqlGenerator sqlGenerator = new TemplateSqlGenerator();
     private IntentResolver intentResolver = new ExplicitIntentResolver();
@@ -75,7 +74,21 @@ public class AnalysisService {
     }
 
     /**
-     * 分析一个提问。
+     * 替换复核者。
+     *
+     * <p>为什么可替换：离线确定性复核与在线模型复核是同一角色的两种实现，
+     * 测试也需要注入一个只会返回固定结论的复核者来验证比较逻辑。
+     *
+     * @param reviewer 复核者
+     */
+    public void useReviewer(BlindReviewer reviewer) {
+        this.reviewer = java.util.Objects.requireNonNull(reviewer, "复核者不能为空");
+    }
+
+    /**
+     * 分析一个提问（默认租户）。
+     *
+     * <p>只给演示与评测使用：在线请求必须带上真实租户。
      *
      * @param question 提问
      * @param metricName 指标名；可空
@@ -86,23 +99,47 @@ public class AnalysisService {
      */
     public AnalysisResponse analyze(
             String question, String metricName, String table, String dimension, List<String> filters) {
+        return analyze(SemanticRegistry.DEFAULT_TENANT, question, metricName, table, dimension, filters);
+    }
+
+    /**
+     * 分析一个提问。
+     *
+     * <p>为什么租户是必填的第一参数：元数据、意图校验与口径解析都依赖它，
+     * 少传一次就会静默用到别的租户的定义。
+     *
+     * @param tenant 请求所属租户
+     * @param question 提问
+     * @param metricName 指标名；可空
+     * @param table 主表
+     * @param dimension 维度；可空
+     * @param filters 额外过滤
+     * @return 响应
+     */
+    public AnalysisResponse analyze(
+            String tenant, String question, String metricName, String table,
+            String dimension, List<String> filters) {
+        if (tenant == null || tenant.isBlank()) {
+            // 不许回落到默认租户：那正是隔离名存实亡的原因。
+            throw new IllegalArgumentException("缺少租户上下文");
+        }
         TrajectoryRecorder recorder = new TrajectoryRecorder();
         QueryIntent explicit = new QueryIntent(
-                metricName, table, dimension, filters, registry.columns(table));
-        ResolvedIntent resolved = intentResolver.resolve(question, explicit);
+                metricName, table, dimension, filters, registry.columns(tenant, table));
+        ResolvedIntent resolved = intentResolver.resolve(tenant, question, explicit);
         QueryIntent intent = resolved.intent();
         recorder.mark(Trajectory.Step.INTENT_RESOLVED);
 
         ContextAssembler assembler = new ContextAssembler(registry);
-        var context = assembler.assemble(question);
+        var context = assembler.assemble(tenant, question);
         recorder.mark(Trajectory.Step.CONTEXT_ASSEMBLED);
 
         Optional<MetricDefinition> metric = intent.metric() == null
                 ? Optional.empty()
-                : registry.metric(intent.metric());
+                : registry.metric(tenant, intent.metric());
 
         GeneratorAgent generator = new GeneratorAgent(registry, sqlGenerator, executor);
-        String sql = generator.generateSql(question, intent, context);
+        String sql = generator.generateSql(tenant, question, intent, context);
         recorder.mark(Trajectory.Step.SQL_GENERATED);
 
         // 执行前门禁：强制过滤、语句类型、可解析性。失败则绝不执行。
@@ -139,12 +176,12 @@ public class AnalysisService {
                     ? rawReview
                     : new ReviewOpinion(Verdict.PARTIAL, rawReview.independentConclusion(),
                             List.of("结论中没有可核对的数值"), "补充结论后重审");
+        } else if (rawReview.structured() == null) {
+            // 复核没给结构化结论时不得用草稿补齐：那等于自己跟自己比。
+            opinion = new ReviewOpinion(Verdict.PARTIAL, rawReview.independentConclusion(),
+                    List.of("复核未给出可核对的结构化结论，无法证明独立性"), "要求复核给出结构化结论后重审");
         } else {
-            StructuredConclusion independent = rawReview.structured() != null
-                    ? withMissingFieldsFilled(rawReview.structured(), draft)
-                    : new StructuredConclusion(draft.metricName(), draft.values(), draft.dimensions(),
-                            draft.assertion(), rawReview.independentConclusion());
-            opinion = comparator.compare(draft, independent);
+            opinion = comparator.compare(draft, rawReview.structured());
         }
         recorder.mark(Trajectory.Step.BLIND_REVIEWED);
         recorder.mark(Trajectory.Step.CONCLUSION_COMPARED);
@@ -168,23 +205,6 @@ public class AnalysisService {
                 opinion,
                 recorder.trajectory(),
                 intentSource.name());
-    }
-
-    /**
-     * 复核对某个字段没有意见时（例如它不知道口径名），不因此判为不一致。
-     *
-     * <p>只有复核明确给出不同值才算冲突；缺失字段用草稿的值补齐。
-     *
-     * @param independent 复核结论
-     * @param draft 草稿结论
-     * @return 补齐后的复核结论
-     */
-    private StructuredConclusion withMissingFieldsFilled(StructuredConclusion independent, StructuredConclusion draft) {
-        String metricName = independent.metricName() == null ? draft.metricName() : independent.metricName();
-        var assertion = independent.assertion() == AssertionType.UNKNOWN
-                ? draft.assertion() : independent.assertion();
-        return new StructuredConclusion(metricName, independent.values(), independent.dimensions(),
-                assertion, independent.displayText());
     }
 
     public SemanticRegistry registry() {

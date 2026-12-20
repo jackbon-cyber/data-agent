@@ -40,6 +40,7 @@ import org.junit.jupiter.api.io.TempDir;
 class RealBackendE2ETest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String E2E_TENANT = "e2e";
     private static final String TOKEN = "e2e-token";
 
     @TempDir
@@ -62,7 +63,8 @@ class RealBackendE2ETest {
                 5);
         DataSource demo = DemoData.load(dataSource);
 
-        SemanticRegistry registry = DemoOntology.build();
+        // 元数据必须注册到请求实际使用的租户下：演示本体默认只在 default 租户。
+        SemanticRegistry registry = DemoOntology.build(E2E_TENANT);
         QueryExecutor executor = new QueryExecutor(demo);
         AnalysisService service =
                 new AnalysisService(registry, executor, new IndependentReviewer(executor));
@@ -70,7 +72,7 @@ class RealBackendE2ETest {
         int port = freePort();
         auditLog = new com.example.dataagent.web.AuditLog(tempDir.resolve("audit"));
         server = new AnalysisServer(
-                service, new TenantAuth("e2e:" + TOKEN, null), port,
+                service, new TenantAuth(E2E_TENANT + ":" + TOKEN, null), port,
                 new FeedbackStore(tempDir.resolve("feedback")), auditLog,
                 new com.example.dataagent.web.RateLimiter(1000));
         server.start();

@@ -2,6 +2,7 @@ package com.example.dataagent.verify;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import com.example.dataagent.demo.DemoData;
 import com.example.dataagent.generate.QueryExecutor;
@@ -25,7 +26,11 @@ class IndependentReviewerTest {
     void matchingDataPasses() {
         String sql = "select count(*) as c from search_event where is_test_account = 0";
         QueryResult result = executor.execute(sql);
-        assertEquals(Verdict.PASSED, reviewer.review(input(sql, result)).verdict());
+        ReviewOpinion opinion = reviewer.review(input(sql, result));
+        assertEquals(Verdict.PASSED, opinion.verdict());
+        // 离线与在线必须同语义：结构化结论不能只有在线复核才有。
+        assertNotNull(opinion.structured(), "离线复核也必须产出结构化结论");
+        assertEquals("有效点击率", opinion.structured().metricName());
     }
 
     @Test

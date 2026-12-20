@@ -41,12 +41,17 @@ Linux / macOS 用 `:` 作 classpath 分隔符。
 | `QUERY_MAX_ROWS` | 否 | 单条查询最大行数，默认 1000；超过即被门禁判失败 |
 | `RATE_LIMIT_PER_MINUTE` | 否 | 每租户每分钟请求上限，默认 60 |
 | `AUDIT_LOG_DIR` | 否 | 审计日志目录，默认 `target/audit`，按天写成 `.jsonl` |
+| `DB_POOL_SIZE` | 否 | 数据库连接池上限，默认 10 |
+| `MAX_REQUEST_BYTES` | 否 | 请求体最大字节数，默认 1048576（1 MiB）；超限返回 `413` |
+| `SHUTDOWN_GRACE_SECONDS` | 否 | 停机时等待在途请求的秒数，默认 20 |
 | `TLS_KEYSTORE` | 生产必需 | PKCS12 证书路径 |
 | `TLS_KEYSTORE_PASSWORD` | 生产必需 | 证书口令 |
 
 **没有任何令牌配置时进程拒绝启动**，这是有意为之。
+**任一数值型变量为零、负数或非数字时进程拒绝启动**，并报出变量名：静默退回默认值会让人以为配置已生效。
 
 每个响应都带 `X-Request-Id` 头，审计日志里可用它串联一次请求。超限时返回 `429` 并带 `Retry-After`。
+请求体过大返回 `413`，未预期错误返回 `500`（含 `requestId`，不含堆栈），两者都会写审计。
 
 ## 五、生产检查清单
 
@@ -84,11 +89,16 @@ ENTRYPOINT ["java", "-cp", "classes:dependency/*", "com.example.dataagent.web.An
 
 ## 七、健康检查
 
-目前没有专门的健康检查端点。可用 `GET /api/ontology` 作为存活探针：它不需要鉴权，返回 200 且带指标列表即表示服务可用。
+目前没有专门的健康检查端点。可用 `GET /api/ontology` 作为存活探针：带上 `Authorization: Bearer <令牌>` 返回 200 且带该租户的指标列表，即表示服务与元数据都可用。
 
-## 八、已知的生产缺口
+## 八、停机
 
-- 无速率限制、无审计日志。
+进程收到 `SIGTERM` 时会执行优雅停机：先停止接收新请求，再在 `SHUTDOWN_GRACE_SECONDS` 内等待在途请求写完响应，最后强制关闭线程池。容器编排的 `terminationGracePeriodSeconds` 必须大于该值，否则宽限期还没走完就被 `SIGKILL`。
+
+## 九、已知的生产缺口
+
 - 无健康检查端点与指标暴露。
-- 连接池上限写死在代码里，不可配置。
 - 单实例内存态限流，无法多实例共享。
+- 无日志轮转（审计文件由外部 logrotate 负责）。
+- 无 OpenTelemetry 之类的分布式追踪，只有请求 ID 与审计日志。
+- L3 评测集与线上失败回流仍需人工介入。

@@ -32,6 +32,7 @@ import org.junit.jupiter.api.io.TempDir;
 class HttpApiTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String TENANT = "tenant-a";
     private static final String TOKEN = "tenant-a-token";
 
     @TempDir
@@ -43,13 +44,14 @@ class HttpApiTest {
 
     @BeforeEach
     void startServer() throws IOException {
-        SemanticRegistry registry = DemoOntology.build();
+        // 演示本体必须注册到请求实际使用的租户下，否则线上请求读不到任何指标。
+        SemanticRegistry registry = DemoOntology.build(TENANT);
         QueryExecutor executor = new QueryExecutor(DemoData.create());
         AnalysisService service =
                 new AnalysisService(registry, executor, new IndependentReviewer(executor));
         int port = freePort();
         server = new AnalysisServer(
-                service, new TenantAuth("tenant-a:" + TOKEN, null), port,
+                service, new TenantAuth(TENANT + ":" + TOKEN, null), port,
                 new FeedbackStore(tempDir.resolve("feedback")));
         server.start();
         base = "http://localhost:" + port;
@@ -113,10 +115,17 @@ class HttpApiTest {
 
     @Test
     void ontologyIsServed() throws Exception {
-        HttpResponse<String> response = get("/api/ontology", null);
+        HttpResponse<String> response = get("/api/ontology", TOKEN);
         assertEquals(200, response.statusCode());
         JsonNode metrics = MAPPER.readTree(response.body());
         assertTrue(metrics.size() > 0, "应当返回指标列表");
+    }
+
+    @Test
+    void ontologyIsRejectedWithoutToken() throws Exception {
+        // 元数据也是租户数据：未鉴权不得返回任何口径名。
+        HttpResponse<String> response = get("/api/ontology", null);
+        assertEquals(401, response.statusCode());
     }
 
     @Test
