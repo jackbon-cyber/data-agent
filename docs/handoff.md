@@ -5,8 +5,9 @@
 - 架构：四层可信链路（语义底座 → 生成 → 确定性门禁 → 独立复核 → 评测回流）。
 - 核心主张：不追求模型一次做对，而是**做错了能被发现**。
 - JDK 21（见 `docs/adr/0001-jdk-21.md`）。
-- 规格已归档：`openspec/changes/archive/2026-12-18-add-trustworthy-data-agent`，
-  主规格在 `openspec/specs/`（6 个能力）。
+- 规格已归档：`openspec/changes/archive/2026-12-18-add-trustworthy-data-agent`、
+  `openspec/changes/archive/2026-12-20-production-readiness-gaps`，
+  主规格在 `openspec/specs/`（14 个能力）。
 - 主线分支 `master`，远端 `https://github.com/jackbon-cyber/data-agent`（私有）。
 
 ## 二、做到哪一步
@@ -47,7 +48,8 @@
 
 ## 五、相关链接
 
-- 规格：`openspec/specs/`
-- 归档变更：`openspec/changes/archive/2026-12-18-add-trustworthy-data-agent/`
+- 规格：`openspec/specs/`（14 个能力）
+- 归档变更：`openspec/changes/archive/2026-12-18-add-trustworthy-data-agent/`、
+  `openspec/changes/archive/2026-12-20-production-readiness-gaps/`
 - 验证记录：`docs/verification-report.md`、`docs/e2e-verification.md`
 - 全分支审查：`docs/review-record.md`

@@ -131,7 +131,7 @@ java -cp "target/classes;$(Get-Content cp.txt)" com.example.dataagent.eval.Basel
 - `docs/adr/`：架构决策
 - `GLOSSARY.md`：术语
 
-规格与变更记录见本仓库 `openspec/`（变更已归档至 `openspec/changes/archive/`）。
+规格与变更记录见本仓库 `openspec/`（变更已归档至 `openspec/changes/archive/`，主规格 14 个能力）。
 
 ## 启动类
 
