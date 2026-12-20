@@ -79,6 +79,10 @@ $env:LLM_MODEL   = "qwen3.6-plus"
 | 413 | 请求体过大 | 减小请求体，上限见 `MAX_REQUEST_BYTES` |
 | 429 | 超出限流 | 按 `Retry-After` 稍后重试，额度见 `RATE_LIMIT_PER_MINUTE` |
 | 500 | 服务内部错误 | 用响应里的 `requestId` 去审计日志定位；错误细节只留在服务端 |
+| 503 | 就绪探针发现依赖不可用 | 只在 `/ready` 出现：检查响应里的 `checks` 看是数据库还是本体 |
+
+排查顺序建议：先看 `/healthz`（进程是否活着），再看 `/ready`（依赖是否可用），
+然后看 `/metrics`（哪个状态码在涨），最后用 `requestId` 或 trace ID 去审计日志里找具体请求。
 
 ## 三、规则审批
 

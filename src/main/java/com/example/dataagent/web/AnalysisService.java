@@ -44,6 +44,7 @@ public class AnalysisService {
     private SqlGenerator sqlGenerator = new TemplateSqlGenerator();
     private IntentResolver intentResolver = new ExplicitIntentResolver();
 
+
     public AnalysisService(SemanticRegistry registry, QueryExecutor executor, BlindReviewer reviewer) {
         this.registry = registry;
         this.executor = executor;
@@ -119,6 +120,27 @@ public class AnalysisService {
     public AnalysisResponse analyze(
             String tenant, String question, String metricName, String table,
             String dimension, List<String> filters) {
+        return analyze(tenant, question, metricName, table, dimension, filters, null);
+    }
+
+    /**
+     * 分析一个提问，并记录各阶段的追踪 span。
+     *
+     * <p>为什么追踪上下文是参数而不是字段：一个服务实例会并发处理多个请求，
+     * 把它放在字段里，两个请求的 span 会互相串台。
+     *
+     * @param tenant 请求所属租户
+     * @param question 提问
+     * @param metricName 指标名；可空
+     * @param table 主表
+     * @param dimension 维度；可空
+     * @param filters 额外过滤
+     * @param trace 追踪上下文；可空表示不记录 span
+     * @return 响应
+     */
+    public AnalysisResponse analyze(
+            String tenant, String question, String metricName, String table,
+            String dimension, List<String> filters, TraceContext trace) {
         if (tenant == null || tenant.isBlank()) {
             // 不许回落到默认租户：那正是隔离名存实亡的原因。
             throw new IllegalArgumentException("缺少租户上下文");
@@ -126,7 +148,13 @@ public class AnalysisService {
         TrajectoryRecorder recorder = new TrajectoryRecorder();
         QueryIntent explicit = new QueryIntent(
                 metricName, table, dimension, filters, registry.columns(tenant, table));
-        ResolvedIntent resolved = intentResolver.resolve(tenant, question, explicit);
+        ResolvedIntent resolved;
+        TraceContext.Span intentSpan = startSpan(trace, "intent.resolve");
+        try {
+            resolved = intentResolver.resolve(tenant, question, explicit);
+        } finally {
+            endSpan(intentSpan);
+        }
         QueryIntent intent = resolved.intent();
         recorder.mark(Trajectory.Step.INTENT_RESOLVED);
 
@@ -143,7 +171,13 @@ public class AnalysisService {
         recorder.mark(Trajectory.Step.SQL_GENERATED);
 
         // 执行前门禁：强制过滤、语句类型、可解析性。失败则绝不执行。
-        GateResult before = gate.checkBeforeExecution(sql, metric.orElse(null));
+        TraceContext.Span gateSpan = startSpan(trace, "gate.before");
+        GateResult before;
+        try {
+            before = gate.checkBeforeExecution(sql, metric.orElse(null));
+        } finally {
+            endSpan(gateSpan);
+        }
         recorder.mark(Trajectory.Step.GATE_CHECKED);
         if (metric.isPresent() && !metric.get().requiredFilters().isEmpty()) {
             recorder.mark(Trajectory.Step.REQUIRED_FILTER_CHECKED);
@@ -156,7 +190,13 @@ public class AnalysisService {
                     Verdict.FAILED, null, before.reasons(), "修正 SQL 后重试"), recorder, resolved.source());
         }
 
-        AnalysisArtifact artifact = generator.execute(question, sql, intent, context);
+        TraceContext.Span executeSpan = startSpan(trace, "sql.execute");
+        AnalysisArtifact artifact;
+        try {
+            artifact = generator.execute(question, sql, intent, context);
+        } finally {
+            endSpan(executeSpan);
+        }
         if (!artifact.result().failed()) {
             recorder.mark(Trajectory.Step.SQL_EXECUTED);
         }
@@ -166,7 +206,13 @@ public class AnalysisService {
 
         BlindReviewInput input = new BlindReviewInput(
                 artifact.question(), metric.orElse(null), artifact.sql(), artifact.result());
-        ReviewOpinion rawReview = reviewer.review(input);
+        TraceContext.Span reviewSpan = startSpan(trace, "blind.review");
+        ReviewOpinion rawReview;
+        try {
+            rawReview = reviewer.review(input);
+        } finally {
+            endSpan(reviewSpan);
+        }
         // 结构化比对：口径、数值、维度逐字段核对，而不是看文本里有没有同一个数字。
         StructuredConclusion draft = GeneratorAgent.conclude(
                 metric.map(MetricDefinition::name).orElse(null), artifact.result());
@@ -209,5 +255,24 @@ public class AnalysisService {
 
     public SemanticRegistry registry() {
         return registry;
+    }
+
+    /**
+     * 数据源当前是否可用（供就绪探针使用）。
+     *
+     * @return 能取到连接时为 true
+     */
+    public boolean databaseReady() {
+        return executor.canConnect();
+    }
+
+    private static TraceContext.Span startSpan(TraceContext trace, String name) {
+        return trace == null ? null : trace.startSpan(name);
+    }
+
+    private static void endSpan(TraceContext.Span span) {
+        if (span != null) {
+            span.end();
+        }
     }
 }

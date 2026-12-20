@@ -3,6 +3,9 @@ package com.example.dataagent.web;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.example.dataagent.store.FeedbackStore;
+import com.example.dataagent.web.ratelimit.InMemoryRateLimitStore;
+import com.example.dataagent.web.ratelimit.RateLimitStore;
+import com.example.dataagent.web.ratelimit.RedisRateLimitStore;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -33,6 +36,8 @@ public final class AnalysisServer {
     private final FeedbackStore store;
     private final AuditLog auditLog;
     private final RateLimiter rateLimiter;
+    private Metrics metrics;
+    private double tracingSampleRate;
     private final int maxRequestBytes;
     private final int shutdownGraceSeconds;
     private int port;
@@ -102,8 +107,29 @@ public final class AnalysisServer {
         this.store = store;
         this.auditLog = auditLog;
         this.rateLimiter = rateLimiter;
+        this.metrics = new Metrics();
+        this.tracingSampleRate = 1.0;
         this.maxRequestBytes = maxRequestBytes;
         this.shutdownGraceSeconds = shutdownGraceSeconds;
+    }
+
+    /**
+     * 注入指标与采样率。
+     *
+     * <p>为什么用链式设置而不是再加一个构造器：构造器已有三档，
+     * 再加参数会让每个调用点都要写一长串默认值。
+     *
+     * @param metrics 指标；与限流器共享同一个实例才能看到存储故障
+     * @param tracingSampleRate 追踪采样率 0..1
+     * @return 自身
+     */
+    public AnalysisServer withObservability(Metrics metrics, double tracingSampleRate) {
+        if (tracingSampleRate < 0.0 || tracingSampleRate > 1.0) {
+            throw new IllegalArgumentException("采样率必须在 0 与 1 之间，实际：" + tracingSampleRate);
+        }
+        this.metrics = metrics;
+        this.tracingSampleRate = tracingSampleRate;
+        return this;
     }
 
     /** 实际监听的端口，便于测试用随机端口。 */
@@ -131,6 +157,13 @@ public final class AnalysisServer {
         server.createContext("/api/ontology", this::handleOntology);
         // 规则审批：读取待审批列表，以及批准/拒绝单条。
         server.createContext("/api/patches", this::handlePatches);
+        // 探针与指标：不需要鉴权，也绝不返回业务数据。
+        server.createContext("/healthz", exchange -> sendJson(exchange, 200,
+                Map.of("status", "alive")));
+        server.createContext("/ready", this::handleReady);
+        server.createContext("/metrics", exchange -> send(exchange, 200,
+                "text/plain; version=0.0.4; charset=utf-8",
+                metrics.render().getBytes(StandardCharsets.UTF_8)));
         server.createContext("/", this::handleStatic);
         // 线程池必须自己能关，否则 stop() 之后 JVM 仍然被非守护线程挂住。
         this.executor = Executors.newFixedThreadPool(8);
@@ -188,16 +221,26 @@ public final class AnalysisServer {
         TenantAuth auth = new TenantAuth(
                 System.getenv("API_TOKENS"), System.getenv().getOrDefault("API_TOKEN", "dev-token"));
         String feedbackPath = System.getenv().getOrDefault("FEEDBACK_DB", "target/eval/feedback");
+        Metrics metrics = new Metrics();
+        RateLimitStore rateLimitStore = configuration.sharedRateLimit()
+                ? new RedisRateLimitStore(java.net.URI.create(configuration.redisUrl()),
+                        configuration.redisTimeoutMillis())
+                : new InMemoryRateLimitStore();
+        AuditLog auditLog = new AuditLog(configuration.auditLogDirectory(), configuration.auditLogRetentionDays());
+        // 启动即清理一次：常驻实例可能长时间没有跨天写入。
+        auditLog.prune();
         System.out.println("模型：" + runtime.modelLabel());
         System.out.println("租户：" + auth.tenants());
-        System.out.println("限流：" + configuration.rateLimitPerMinute() + " 次/分钟/租户，审计目录："
-                + configuration.auditLogDirectory());
+        System.out.println("限流：" + configuration.rateLimitPerMinute() + " 次/分钟/租户，后端 "
+                + configuration.rateLimitBackend() + "，审计目录：" + configuration.auditLogDirectory()
+                + "（留存 " + configuration.auditLogRetentionDays() + " 天）");
         AnalysisServer server = new AnalysisServer(service, auth, 8080,
                 new FeedbackStore(java.nio.file.Path.of(feedbackPath)),
-                new AuditLog(configuration.auditLogDirectory()),
-                new RateLimiter(configuration.rateLimitPerMinute()),
+                auditLog,
+                new RateLimiter(configuration.rateLimitPerMinute(), rateLimitStore, metrics),
                 configuration.maxRequestBytes(),
                 configuration.shutdownGraceSeconds())
+                .withObservability(metrics, configuration.tracingSampleRate())
                 .withHttps(HttpsConfig.fromEnvironment());
         server.start();
         // 注册停机钩子：收到 SIGTERM 时先停止接收，再等在途请求结束。
@@ -208,6 +251,10 @@ public final class AnalysisServer {
         long startedAt = System.currentTimeMillis();
         String requestId = RequestId.fromOrCreate(exchange.getRequestHeaders().getFirst(RequestId.HEADER));
         exchange.getResponseHeaders().set(RequestId.HEADER, requestId);
+        // 追踪上下文：非法请求头被忽略并重新生成，绝不因此拒绝请求。
+        TraceContext trace = TraceContext.fromHeaderOrNew(
+                exchange.getRequestHeaders().getFirst(TraceContext.HEADER), tracingSampleRate);
+        exchange.getResponseHeaders().set(TraceContext.HEADER, trace.header());
 
         Optional<TenantAuth.Identity> identity =
                 auth.authenticate(exchange.getRequestHeaders().getFirst("Authorization"));
@@ -215,7 +262,8 @@ public final class AnalysisServer {
             // 未鉴权不消耗任何租户的额度。
             sendJson(exchange, 401, Map.of("error", "未授权", "requestId", requestId));
             auditLog.record(new AuditLog.Entry(requestId, null, null, null, false, null, false,
-                    System.currentTimeMillis() - startedAt, 401, "未授权"));
+                    System.currentTimeMillis() - startedAt, 401, "未授权"), trace);
+            metrics.requestFinished(401, System.currentTimeMillis() - startedAt);
             return;
         }
         String tenant = identity.get().tenant();
@@ -226,14 +274,17 @@ public final class AnalysisServer {
             exchange.getResponseHeaders().set("Retry-After", String.valueOf(seconds));
             sendJson(exchange, 429, Map.of("error", "请求过于频繁", "requestId", requestId));
             auditLog.record(new AuditLog.Entry(requestId, tenant, null, null, false, null, false,
-                    System.currentTimeMillis() - startedAt, 429, "限流"));
+                    System.currentTimeMillis() - startedAt, 429, "限流"), trace);
+            metrics.rateLimited();
+            metrics.requestFinished(429, System.currentTimeMillis() - startedAt);
             return;
         }
 
         if (!"POST".equals(exchange.getRequestMethod())) {
             sendJson(exchange, 405, Map.of("error", "只接受 POST", "requestId", requestId));
             auditLog.record(new AuditLog.Entry(requestId, tenant, null, null, false, null, false,
-                    System.currentTimeMillis() - startedAt, 405, "方法不允许"));
+                    System.currentTimeMillis() - startedAt, 405, "方法不允许"), trace);
+            metrics.requestFinished(405, System.currentTimeMillis() - startedAt);
             return;
         }
 
@@ -257,8 +308,9 @@ public final class AnalysisServer {
             body = MAPPER.readTree(rawBody);
         } catch (IOException malformed) {
             auditLog.record(new AuditLog.Entry(requestId, tenant, null, null, false, null, false,
-                    System.currentTimeMillis() - startedAt, 400, "请求体不是合法 JSON"));
+                    System.currentTimeMillis() - startedAt, 400, "请求体不是合法 JSON"), trace);
             sendJson(exchange, 400, Map.of("error", "请求体不是合法 JSON", "requestId", requestId));
+            metrics.requestFinished(400, System.currentTimeMillis() - startedAt);
             return;
         }
         List<String> filters = new ArrayList<>();
@@ -274,18 +326,21 @@ public final class AnalysisServer {
                     metric,
                     table,
                     body.hasNonNull("dimension") ? body.get("dimension").asText() : null,
-                    filters);
+                    filters,
+                    trace);
             // 先写审计再回响应：否则客户端可能在审计落盘前就拿到结果，
             // 一旦响应写出失败，这次请求就会在审计里消失。
             auditLog.record(new AuditLog.Entry(requestId, tenant, metric, response.sql(),
                     response.gatePassed(), response.verdict(), response.trusted(),
-                    System.currentTimeMillis() - startedAt, 200, String.join("; ", response.gateReasons())));
+                    System.currentTimeMillis() - startedAt, 200, String.join("; ", response.gateReasons())), trace);
+            recordOutcomeMetrics(response, System.currentTimeMillis() - startedAt);
             sendJson(exchange, 200, response);
         } catch (IllegalArgumentException e) {
             // 明确告诉调用方哪里不对，而不是抛 500 让它去猜。
             auditLog.record(new AuditLog.Entry(requestId, tenant, metric, null, false, null, false,
-                    System.currentTimeMillis() - startedAt, 400, e.getMessage()));
+                    System.currentTimeMillis() - startedAt, 400, e.getMessage()), trace);
             sendJson(exchange, 400, Map.of("error", String.valueOf(e.getMessage()), "requestId", requestId));
+            metrics.requestFinished(400, System.currentTimeMillis() - startedAt);
         } catch (RuntimeException unexpected) {
             // 兜底：任何未预期异常都必须留下审计与请求 ID。
             // 为什么不返回堆栈：堆栈会泄露内部路径与类名给调用方，只留在服务端日志。
@@ -293,9 +348,46 @@ public final class AnalysisServer {
             unexpected.printStackTrace();
             auditLog.record(new AuditLog.Entry(requestId, tenant, metric, null, false, null, false,
                     System.currentTimeMillis() - startedAt, 500,
-                    unexpected.getClass().getSimpleName() + ": " + unexpected.getMessage()));
+                    unexpected.getClass().getSimpleName() + ": " + unexpected.getMessage()), trace);
             sendJson(exchange, 500, Map.of("error", "服务内部错误", "requestId", requestId));
+            metrics.requestFinished(500, System.currentTimeMillis() - startedAt);
         }
+    }
+
+    /** 把一次分析的结论计入指标。 */
+    private void recordOutcomeMetrics(AnalysisResponse response, long elapsedMillis) {
+        metrics.requestFinished(200, elapsedMillis);
+        if (!response.gatePassed()) {
+            for (String issue : response.gateIssues()) {
+                try {
+                    metrics.gateBlocked(com.example.dataagent.gate.GateIssue.valueOf(issue));
+                } catch (IllegalArgumentException unknownIssue) {
+                    // 未知类别不进入指标：标签值必须来自枚举，否则就是基数陷阱。
+                }
+            }
+        }
+        try {
+            metrics.reviewVerdict(com.example.dataagent.verify.Verdict.valueOf(response.verdict()));
+        } catch (IllegalArgumentException | NullPointerException unknownVerdict) {
+            // 同上：只统计已知的三级判定。
+        }
+    }
+
+    /**
+     * 就绪探针：依赖不可用时返回 503 并逐项说明。
+     *
+     * <p>为什么与存活探针分开：本体文件损坏不该让容器被判定为「进程已死」而反复重启，
+     * 那只会让故障更难观察。
+     */
+    private void handleReady(HttpExchange exchange) throws IOException {
+        boolean databaseUp = service.databaseReady();
+        boolean ontologyUp = !service.registry().objectNames().isEmpty();
+        boolean ready = databaseUp && ontologyUp;
+        Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("ready", ready);
+        body.put("checks", Map.of("database", databaseUp ? "up" : "down",
+                "ontology", ontologyUp ? "up" : "down"));
+        sendJson(exchange, ready ? 200 : 503, body);
     }
 
     /** 解析 Content-Length；缺失或非法时返回 -1。 */
@@ -341,6 +433,7 @@ public final class AnalysisServer {
         auditLog.record(new AuditLog.Entry(requestId, tenant, null, null, false, null, false,
                 System.currentTimeMillis() - startedAt, 413, reason));
         sendJson(exchange, 413, Map.of("error", "请求体过大", "limit", maxRequestBytes, "requestId", requestId));
+        metrics.requestFinished(413, System.currentTimeMillis() - startedAt);
     }
 
     private void handleOntology(HttpExchange exchange) throws IOException {

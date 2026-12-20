@@ -63,12 +63,17 @@ java -cp "target/classes;$(Get-Content cp.txt)" com.example.dataagent.web.Analys
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `RATE_LIMIT_PER_MINUTE` | 60 | 每租户每分钟请求上限 |
+| `RATE_LIMIT_BACKEND` / `REDIS_URL` | `memory` / — | 多实例部署时设为 `redis` 并给出地址，额度才跨实例共享 |
 | `AUDIT_LOG_DIR` | `target/audit` | 审计日志目录，按天写 `.jsonl` |
+| `AUDIT_LOG_RETENTION_DAYS` | 30 | 审计留存天数，超过的文件被清理 |
+| `TRACING_SAMPLE_RATE` | 1 | 追踪采样率 `0..1`，请求带 `traceparent` 时被传播 |
 | `QUERY_TIMEOUT_SECONDS` / `QUERY_MAX_ROWS` | 30 / 1000 | 单条查询的超时与行数上限 |
 | `DB_POOL_SIZE` | 10 | 连接池上限 |
 | `MAX_REQUEST_BYTES` | 1048576 | 请求体上限，超限返回 413 |
 | `SHUTDOWN_GRACE_SECONDS` | 20 | 停机时等待在途请求的秒数 |
 | `ONTOLOGY_FILE` | — | 外部本体 JSON，叠加在内置演示本体之上 |
+
+探针与指标：`/healthz`（存活）、`/ready`（就绪）、`/metrics`（Prometheus 文本），三者都不需要鉴权。
 
 完整列表见 `docs/deployment.md`。
 

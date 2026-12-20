@@ -41,6 +41,23 @@ public class QueryExecutor {
     }
 
     /**
+     * 数据源当前是否可用。
+     *
+     * <p>为什么放在这里而不是让探针直接摸 DataSource：
+     * 数据源是执行器的内部依赖，探针不应该绕过它去拿连接；
+     * 由持有者回答「我能不能干活」也更贴近真实语义。
+     *
+     * @return 能取到连接时为 true
+     */
+    public boolean canConnect() {
+        try (Connection connection = dataSource.getConnection()) {
+            return connection.isValid(1);
+        } catch (SQLException e) {
+            return false;
+        }
+    }
+
+    /**
      * 执行一条查询。
      *
      * <p>为什么多读一行：只有读到上限之外的下一行，才能确定结果是「恰好满页」

@@ -1,6 +1,7 @@
 package com.example.dataagent.web;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -91,5 +92,67 @@ class RuntimeConfigurationTest {
     void negativeShutdownGraceIsRejected() {
         assertThrows(IllegalArgumentException.class,
                 () -> RuntimeConfiguration.from(Map.of("SHUTDOWN_GRACE_SECONDS", "-5")));
+    }
+
+    @Test
+    void sharedRateLimitVariablesAreHonoured() {
+        RuntimeConfiguration configuration = RuntimeConfiguration.from(Map.of(
+                "RATE_LIMIT_BACKEND", "redis",
+                "REDIS_URL", "redis://localhost:6379",
+                "REDIS_TIMEOUT_MILLIS", "500",
+                "AUDIT_LOG_RETENTION_DAYS", "7",
+                "TRACING_SAMPLE_RATE", "0.25"));
+
+        assertTrue(configuration.sharedRateLimit());
+        assertEquals("redis://localhost:6379", configuration.redisUrl());
+        assertEquals(500, configuration.redisTimeoutMillis());
+        assertEquals(7, configuration.auditLogRetentionDays());
+        assertEquals(0.25, configuration.tracingSampleRate());
+    }
+
+    @Test
+    void defaultsKeepPreviousBehaviour() {
+        RuntimeConfiguration configuration = RuntimeConfiguration.defaults();
+        assertEquals("memory", configuration.rateLimitBackend());
+        assertFalse(configuration.sharedRateLimit(), "默认必须是单实例内存实现，行为与之前一致");
+        assertEquals(AuditLog.DEFAULT_RETENTION_DAYS, configuration.auditLogRetentionDays());
+        assertEquals(1.0, configuration.tracingSampleRate());
+    }
+
+    @Test
+    void redisBackendWithoutUrlIsRejected() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> RuntimeConfiguration.from(Map.of("RATE_LIMIT_BACKEND", "redis")));
+        assertTrue(error.getMessage().contains("REDIS_URL"), error.getMessage());
+    }
+
+    @Test
+    void unknownBackendIsRejected() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> RuntimeConfiguration.from(Map.of("RATE_LIMIT_BACKEND", "memcached")));
+        assertTrue(error.getMessage().contains("RATE_LIMIT_BACKEND"), error.getMessage());
+    }
+
+    @Test
+    void zeroRetentionIsRejected() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> RuntimeConfiguration.from(Map.of("AUDIT_LOG_RETENTION_DAYS", "0")));
+        assertTrue(error.getMessage().contains("AUDIT_LOG_RETENTION_DAYS"), error.getMessage());
+    }
+
+    @Test
+    void sampleRateOutOfRangeIsRejected() {
+        assertTrue(assertThrows(IllegalArgumentException.class,
+                () -> RuntimeConfiguration.from(Map.of("TRACING_SAMPLE_RATE", "1.5")))
+                .getMessage().contains("TRACING_SAMPLE_RATE"));
+        assertTrue(assertThrows(IllegalArgumentException.class,
+                () -> RuntimeConfiguration.from(Map.of("TRACING_SAMPLE_RATE", "-0.1")))
+                .getMessage().contains("TRACING_SAMPLE_RATE"));
+    }
+
+    @Test
+    void sampleRateBoundariesAreAllowed() {
+        assertEquals(0.0, RuntimeConfiguration.from(Map.of("TRACING_SAMPLE_RATE", "0")).tracingSampleRate());
+        assertEquals(1.0, RuntimeConfiguration.from(Map.of("TRACING_SAMPLE_RATE", "1")).tracingSampleRate());
     }
 }
