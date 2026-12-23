@@ -2,11 +2,13 @@ package com.example.dataagent.gate;
 
 import com.example.dataagent.generate.AnalysisArtifact;
 import com.example.dataagent.generate.QueryResult;
+import com.example.dataagent.policy.AstDataAccessPolicy;
+import com.example.dataagent.policy.DataAccessPolicy;
+import com.example.dataagent.policy.PolicyDecision;
+import com.example.dataagent.policy.PolicyViolation;
 import com.example.dataagent.semantic.MetricDefinition;
 import java.util.ArrayList;
 import java.util.List;
-import net.sf.jsqlparser.JSQLParserException;
-import net.sf.jsqlparser.statement.Statement;
 
 /**
  * 确定性门禁：纯代码，不调用任何模型。
@@ -16,8 +18,30 @@ import net.sf.jsqlparser.statement.Statement;
  *
  * <p>为什么分两段：语法与口径只需要 SQL，数据完整性需要结果。
  * 合成一段会让强制过滤检查被推迟到执行之后，那时错误已经发生。
+ *
+ * <p>为什么委托共享策略：AST 白名单、必需过滤与资源上限是跨 Agent 的底线护栏，
+ * 不应在每个工程里重复实现。公开签名保持不变，旧调用方无需修改。
  */
 public class SqlGate {
+
+    private final DataAccessPolicy policy;
+
+    /** 使用默认共享 AST 策略。 */
+    public SqlGate() {
+        this(new AstDataAccessPolicy());
+    }
+
+    /**
+     * 注入自定义共享策略，便于按租户 SLA 收紧或测试委托行为。
+     *
+     * @param policy 数据访问策略；不可为空
+     */
+    public SqlGate(DataAccessPolicy policy) {
+        if (policy == null) {
+            throw new IllegalArgumentException("数据访问策略不能为空");
+        }
+        this.policy = policy;
+    }
 
     /**
      * 执行前的检查：只看 SQL 本身。
@@ -27,35 +51,28 @@ public class SqlGate {
      * @return 通过或失败，失败时带具体原因
      */
     public GateResult checkBeforeExecution(String sql, MetricDefinition metric) {
+        List<String> requiredFilters = metric == null ? List.of() : metric.requiredFilters();
+        PolicyDecision decision = policy.check(sql, requiredFilters);
+        if (decision.allowed()) {
+            return GateResult.pass();
+        }
         List<GateIssue> issues = new ArrayList<>();
-        List<String> reasons = new ArrayList<>();
-
-        if (sql == null || sql.isBlank()) {
-            issues.add(GateIssue.INCOMPLETE_ARTIFACT);
-            reasons.add("缺少 SQL");
-            return new GateResult(false, issues, reasons);
+        for (PolicyViolation violation : decision.violations()) {
+            issues.add(issueOf(violation));
         }
+        return new GateResult(false, issues, decision.reasons());
+    }
 
-        StatementWhitelist.WhitelistResult whitelist = StatementWhitelist.check(sql);
-        if (!whitelist.allowed()) {
-            reasons.add(whitelist.reason());
-            issues.add(whitelist.reason().contains("单条") ? GateIssue.MULTIPLE_STATEMENTS
-                    : whitelist.reason().contains(StatementWhitelist.MESSAGE_ONLY_SELECT)
-                            ? GateIssue.NON_QUERY_STATEMENT
-                            : GateIssue.UNPARSABLE_SQL);
-            return new GateResult(false, issues, reasons);
-        }
-
-        Statement statement = whitelist.statement();
-        if (metric != null) {
-            for (String filter : metric.requiredFilters()) {
-                if (!AstFilters.contains(statement, filter)) {
-                    issues.add(GateIssue.MISSING_REQUIRED_FILTER);
-                    reasons.add("缺少口径要求的强制过滤：" + filter);
-                }
-            }
-        }
-        return issues.isEmpty() ? GateResult.pass() : new GateResult(false, issues, reasons);
+    /** 把共享策略违规类别映射为既有门禁类别。 */
+    private static GateIssue issueOf(PolicyViolation violation) {
+        return switch (violation) {
+            case UNPARSABLE_SQL -> GateIssue.UNPARSABLE_SQL;
+            case NON_QUERY_STATEMENT -> GateIssue.NON_QUERY_STATEMENT;
+            case MULTIPLE_STATEMENTS -> GateIssue.MULTIPLE_STATEMENTS;
+            case MISSING_REQUIRED_FILTER -> GateIssue.MISSING_REQUIRED_FILTER;
+            case RESOURCE_LIMIT_EXCEEDED -> GateIssue.RESOURCE_LIMIT_EXCEEDED;
+            case INCOMPLETE_ARTIFACT -> GateIssue.INCOMPLETE_ARTIFACT;
+        };
     }
 
     /**

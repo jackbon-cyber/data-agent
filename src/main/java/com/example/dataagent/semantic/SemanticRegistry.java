@@ -1,5 +1,7 @@
 package com.example.dataagent.semantic;
 
+import com.example.dataagent.contract.MetricContract;
+import com.example.dataagent.contract.SemanticContractRegistry;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -21,6 +23,12 @@ public class SemanticRegistry {
     public static final String DEFAULT_TENANT = "default";
 
     private final Map<String, TenantOntology> byTenant = new LinkedHashMap<>();
+    private final SemanticContractRegistry contracts = new SemanticContractRegistry();
+
+    /** 统一语义层契约注册表：指标口径的唯一权威来源。 */
+    public SemanticContractRegistry contracts() {
+        return contracts;
+    }
 
     /** 单个租户的元数据集合。 */
     private static final class TenantOntology {
@@ -88,6 +96,18 @@ public class SemanticRegistry {
      * @param metric 指标口径
      */
     public void registerMetric(String tenant, MetricDefinition metric) {
+        contracts.registerMetric(tenant, MetricContract.from(metric));
+        of(tenant).metrics.put(metric.name(), metric);
+    }
+
+    /**
+     * 由授权覆盖源升级指标口径，并同步递增契约版本。
+     *
+     * @param tenant 租户
+     * @param metric 新指标口径
+     */
+    public void applyAuthoritativeMetric(String tenant, MetricDefinition metric) {
+        contracts.applyAuthoritativeMetric(tenant, MetricContract.from(metric));
         of(tenant).metrics.put(metric.name(), metric);
     }
 

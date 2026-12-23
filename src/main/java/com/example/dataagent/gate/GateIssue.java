@@ -21,6 +21,8 @@ public enum GateIssue {
     NON_QUERY_STATEMENT,
     /** 一次提交了多条语句。 */
     MULTIPLE_STATEMENTS,
+    /** 查询复杂度超过资源上限。 */
+    RESOURCE_LIMIT_EXCEEDED,
     /** 结果超过最大行数被截断。 */
     ROW_LIMIT_EXCEEDED
 }

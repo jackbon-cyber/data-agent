@@ -124,7 +124,7 @@ public class JdbcOntologyOverride {
             throw new IllegalStateException("读取本体覆盖失败", e);
         }
         for (int i = 0; i < rows.size(); i++) {
-            registry.registerMetric(tenants.get(i), rows.get(i));
+            registry.applyAuthoritativeMetric(tenants.get(i), rows.get(i));
         }
         return rows.size();
     }
