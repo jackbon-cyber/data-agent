@@ -1,6 +1,7 @@
 package com.example.dataagent.feedback;
 
 import com.example.dataagent.eval.BaselineEvaluator;
+import com.example.dataagent.feedback.approval.ApprovalLedger;
 import com.example.dataagent.store.FeedbackStore;
 import com.example.dataagent.verify.Verdict;
 import java.util.ArrayList;
@@ -13,14 +14,35 @@ import java.util.List;
  * 「回流」就成了 PPT 上的词。自动登记之后，人工只需要审批。
  *
  * <p>为什么规则必须待审批：一条误判的错题若直接改口径，
- * 会污染后续所有生成。
+ * 会污染后续所有生成。审批账本以幂等键守住「未批准不生效」。
  */
 public class FeedbackLoop {
 
     private final FeedbackStore store;
+    private final ApprovalLedger ledger;
 
+    /** 兼容旧调用：使用独立审批账本。 */
     public FeedbackLoop(FeedbackStore store) {
+        this(store, new ApprovalLedger());
+    }
+
+    /**
+     * 注入共享审批账本，便于多个评测/回流入口共用同一生效集合与幂等键。
+     *
+     * @param store 错题持久化存储
+     * @param ledger 审批账本；不可为空
+     */
+    public FeedbackLoop(FeedbackStore store, ApprovalLedger ledger) {
+        if (store == null || ledger == null) {
+            throw new IllegalArgumentException("存储与审批账本均不能为空");
+        }
         this.store = store;
+        this.ledger = ledger;
+    }
+
+    /** 审批账本，供审批与撤销操作使用。 */
+    public ApprovalLedger approvalLedger() {
+        return ledger;
     }
 
     /** 一次回流的结果。 */
@@ -42,6 +64,9 @@ public class FeedbackLoop {
                 continue;
             }
             String category = categorize(outcome);
+            String description = describe(category, outcome);
+            // 先过幂等审批账本：重复回流同一失败不会重复建单，也不会降级已批准补丁。
+            ledger.submit(tenant, outcome.id(), category, description);
             CaseRecord record = new CaseRecord(
                     outcome.id() + "：" + report.model(),
                     outcome.sql(),
@@ -52,10 +77,7 @@ public class FeedbackLoop {
             store.saveCase(tenant, record);
             saved++;
 
-            RulePatch patch = RulePatch.pending(
-                    category,
-                    describe(category, outcome),
-                    outcome.id());
+            RulePatch patch = RulePatch.pending(category, description, outcome.id());
             store.savePatch(tenant, patch);
             patches.add(patch);
 
