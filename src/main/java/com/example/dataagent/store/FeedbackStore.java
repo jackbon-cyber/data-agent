@@ -2,6 +2,9 @@ package com.example.dataagent.store;
 
 import com.example.dataagent.feedback.CaseRecord;
 import com.example.dataagent.feedback.RulePatch;
+import com.example.dataagent.feedback.approval.PatchApprovalRecord;
+import com.example.dataagent.feedback.approval.PatchIdempotencyKey;
+import com.example.dataagent.feedback.approval.PatchStatus;
 import com.example.dataagent.verify.Verdict;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
@@ -77,6 +80,23 @@ public class FeedbackStore {
                       expected_verdict varchar(16),
                       approved boolean default false,
                       created_at timestamp default current_timestamp)
+                    """);
+            // 统一审批账本：幂等键为主键，重启后审批结论与追溯链完整恢复。
+            // 为什么用整记录 upsert 而不是事件流水：账本条数以补丁量级增长，
+            // 整记录覆盖可保证内存与库中状态强一致，事件重放只会增加恢复复杂度。
+            statement.execute("""
+                    create table if not exists approval_record (
+                      seq bigint auto_increment unique,
+                      idempotency_key varchar(512) primary key,
+                      tenant varchar(64),
+                      outcome_id varchar(256),
+                      category varchar(64),
+                      description clob,
+                      status varchar(16),
+                      reviewer varchar(256),
+                      reason clob,
+                      history clob,
+                      updated_at timestamp default current_timestamp)
                     """);
         } catch (SQLException e) {
             throw new IllegalStateException("初始化存储失败", e);
@@ -358,5 +378,63 @@ public class FeedbackStore {
      */
     public List<PendingCase> loadApprovedCases(String tenant) {
         return loadPendingCases(tenant).stream().filter(PendingCase::approved).toList();
+    }
+
+    /**
+     * 保存或更新一条审批账本记录（按幂等键 upsert）。
+     *
+     * <p>落库先于内存更新：调用方应在落库成功后再更新内存状态，
+     * 避免「内存已批准、库中仍待审」导致重启后审批结论回退。
+     *
+     * @param record 审批记录
+     */
+    public void saveApprovalRecord(PatchApprovalRecord record) {
+        PatchIdempotencyKey key = record.idempotencyKey();
+        String sql = "merge into approval_record (idempotency_key, tenant, outcome_id, category, "
+                + "description, status, reviewer, reason, history) key(idempotency_key) values (?,?,?,?,?,?,?,?,?)";
+        try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, key.asText());
+            statement.setString(2, key.tenant());
+            statement.setString(3, key.outcomeId());
+            statement.setString(4, key.category());
+            statement.setString(5, record.description());
+            statement.setString(6, record.status().name());
+            statement.setString(7, record.reviewer());
+            statement.setString(8, record.reason());
+            statement.setString(9, MAPPER.writeValueAsString(record.history()));
+            statement.executeUpdate();
+        } catch (SQLException | com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("保存审批记录失败", e);
+        }
+    }
+
+    /**
+     * 加载全部审批账本记录，按首次提交顺序（seq 升序）。
+     *
+     * @return 审批记录
+     */
+    public List<PatchApprovalRecord> loadApprovalRecords() {
+        List<PatchApprovalRecord> records = new ArrayList<>();
+        String sql = "select tenant, outcome_id, category, description, status, reviewer, reason, history "
+                + "from approval_record order by seq";
+        try (Connection connection = open(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            try (ResultSet rs = statement.executeQuery()) {
+                while (rs.next()) {
+                    List<String> history = MAPPER.readValue(rs.getString("history"),
+                            MAPPER.getTypeFactory().constructCollectionType(List.class, String.class));
+                    records.add(new PatchApprovalRecord(
+                            new PatchIdempotencyKey(
+                                    rs.getString("tenant"), rs.getString("outcome_id"), rs.getString("category")),
+                            rs.getString("description"),
+                            PatchStatus.valueOf(rs.getString("status")),
+                            rs.getString("reviewer"),
+                            rs.getString("reason"),
+                            history));
+                }
+            }
+        } catch (SQLException | com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("读取审批记录失败", e);
+        }
+        return records;
     }
 }

@@ -5,8 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.example.dataagent.store.FeedbackStore;
+import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** 补丁审批与幂等治理：happy path 与重复、未批准、撤销失败路径。 */
 class ApprovalLedgerTest {
@@ -67,6 +70,29 @@ class ApprovalLedgerTest {
     void approvingUnknownPatchIsRejected() {
         assertThrows(IllegalArgumentException.class,
                 () -> ledger.approve(new PatchIdempotencyKey("t1", "MISSING", "gate"), "approver-a"));
+    }
+
+    @Test
+    void persistentLedgerSurvivesRestartWithHistory(@TempDir Path dir) {
+        Path file = dir.resolve("feedback");
+        ApprovalLedger first = new ApprovalLedger(new FeedbackStore(file));
+        PatchApprovalRecord submitted = first.submit("t9", "C9", "gate", "补门禁规则");
+        first.approve(submitted.idempotencyKey(), "reviewer-a");
+
+        ApprovalLedger reopened = new ApprovalLedger(new FeedbackStore(file));
+        PatchApprovalRecord restored =
+                reopened.record(new PatchIdempotencyKey("t9", "C9", "gate")).orElseThrow();
+        assertEquals(PatchStatus.APPROVED, restored.status());
+        assertEquals("reviewer-a", restored.reviewer());
+        assertTrue(restored.history().toString().contains("APPROVED:reviewer-a"));
+        assertEquals(List.of("补门禁规则"), reopened.effectiveDescriptions());
+
+        // 重启后继续拒绝/撤销仍落库：撤销已批准补丁后再次重启应保持 REVOKED。
+        reopened.revoke(restored.idempotencyKey(), "口径变更");
+        ApprovalLedger again = new ApprovalLedger(new FeedbackStore(file));
+        assertEquals(PatchStatus.REVOKED,
+                again.record(restored.idempotencyKey()).orElseThrow().status());
+        assertTrue(again.effectiveDescriptions().isEmpty());
     }
 
     @Test

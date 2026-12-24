@@ -79,7 +79,8 @@ public final class AnalysisServer {
      */
     public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store,
                           AuditLog auditLog, RateLimiter rateLimiter) {
-        this(service, auth, port, store, new ApprovalLedger(), auditLog, rateLimiter);
+        // 默认装配持久化账本：与错题/规则共用同一 FEEDBACK_DB，重启后审批结论不回退。
+        this(service, auth, port, store, new ApprovalLedger(store), auditLog, rateLimiter);
     }
 
     /**

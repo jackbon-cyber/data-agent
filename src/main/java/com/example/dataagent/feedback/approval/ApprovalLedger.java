@@ -1,5 +1,6 @@
 package com.example.dataagent.feedback.approval;
 
+import com.example.dataagent.store.FeedbackStore;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,6 +21,37 @@ public class ApprovalLedger {
     private static final String EVENT_REVOKED_PREFIX = "REVOKED:";
 
     private final Map<String, PatchApprovalRecord> byKey = new LinkedHashMap<>();
+    private final FeedbackStore store;
+
+    /** 纯内存账本：兼容既有测试与独立反馈循环。 */
+    public ApprovalLedger() {
+        this.store = null;
+    }
+
+    /**
+     * 持久化账本：构造时从存储加载既有记录，后续状态变更先落库再更新内存。
+     *
+     * <p>为什么落库先于内存更新：若先改内存再落库失败，重启后审批结论会回退，
+     * 出现「运行中已批准、重启后待审」的静默不一致；先落库可保证内存不领先于持久状态。
+     *
+     * @param store 持久化存储；不可为空
+     */
+    public ApprovalLedger(FeedbackStore store) {
+        if (store == null) {
+            throw new IllegalArgumentException("存储不能为空");
+        }
+        this.store = store;
+        for (PatchApprovalRecord record : store.loadApprovalRecords()) {
+            byKey.put(record.idempotencyKey().asText(), record);
+        }
+    }
+
+    private synchronized void persist(PatchApprovalRecord record) {
+        if (store != null) {
+            store.saveApprovalRecord(record);
+        }
+        byKey.put(record.idempotencyKey().asText(), record);
+    }
 
     /**
      * 幂等提交一条待审补丁；已存在则原样返回，绝不降级已批准补丁。
@@ -38,7 +70,7 @@ public class ApprovalLedger {
         }
         PatchApprovalRecord record = new PatchApprovalRecord(
                 key, description, PatchStatus.PENDING, "", "", List.of(EVENT_SUBMITTED));
-        byKey.put(key.asText(), record);
+        persist(record);
         return record;
     }
 
@@ -62,7 +94,7 @@ public class ApprovalLedger {
         PatchApprovalRecord updated = new PatchApprovalRecord(
                 key, record.description(), PatchStatus.APPROVED, reviewer.trim(), "",
                 append(record.history(), EVENT_APPROVED_PREFIX + reviewer.trim()));
-        byKey.put(key.asText(), updated);
+        persist(updated);
         return updated;
     }
 
@@ -86,7 +118,7 @@ public class ApprovalLedger {
         PatchApprovalRecord updated = new PatchApprovalRecord(
                 key, record.description(), PatchStatus.REJECTED, record.reviewer(), reason.trim(),
                 append(record.history(), EVENT_REJECTED_PREFIX + reason.trim()));
-        byKey.put(key.asText(), updated);
+        persist(updated);
         return updated;
     }
 
@@ -109,7 +141,7 @@ public class ApprovalLedger {
         PatchApprovalRecord updated = new PatchApprovalRecord(
                 key, record.description(), PatchStatus.REVOKED, record.reviewer(), reason.trim(),
                 append(record.history(), EVENT_REVOKED_PREFIX + reason.trim()));
-        byKey.put(key.asText(), updated);
+        persist(updated);
         return updated;
     }
 
