@@ -9,8 +9,16 @@ import com.example.dataagent.generate.QueryIntent;
  */
 public class ExplicitIntentResolver implements IntentResolver {
 
+    /**
+     * 使用显式参数。
+     *
+     * @param tenant 租户（显式意图不查本体，故此处不影响结果）
+     * @param question 原始提问
+     * @param explicit 显式意图
+     * @return 解析结果
+     */
     @Override
-    public ResolvedIntent resolve(String question, QueryIntent explicit) {
+    public ResolvedIntent resolve(String tenant, String question, QueryIntent explicit) {
         if (explicit == null) {
             throw new IllegalArgumentException("没有可用的显式意图");
         }

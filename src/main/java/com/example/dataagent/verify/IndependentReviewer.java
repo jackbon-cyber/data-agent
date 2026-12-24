@@ -41,8 +41,10 @@ public class IndependentReviewer implements BlindReviewer {
         }
 
         String conclusion = "查询返回 " + rerun.rowCount() + " 行数据，可复算。";
+        // 口径名取自复核自己的输入（口径文档），不是从草稿抄来的。
+        String metricName = input.metric() == null ? null : input.metric().name();
         return new ReviewOpinion(Verdict.PASSED, conclusion, List.of("结果可复算"), "可进入报告",
-                com.example.dataagent.generate.GeneratorAgent.conclude(null, rerun));
+                com.example.dataagent.generate.GeneratorAgent.conclude(metricName, rerun));
     }
 
     /** 比较列名与每行的值。 */

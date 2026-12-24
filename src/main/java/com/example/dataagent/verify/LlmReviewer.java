@@ -16,13 +16,28 @@ import java.util.List;
  */
 public class LlmReviewer implements BlindReviewer {
 
+    /**
+     * 格式失败后的最大重试次数。
+     *
+     * <p>为什么是常量而不是配置：模型陷入同样的错误时再多重试只是烧钱，
+     * 一次足以覆盖格式抖动。
+     */
+    static final int MAX_FORMAT_RETRIES = 1;
+
     private static final String SYSTEM_PROMPT = """
             你是独立的复核者。你会收到：原始问题、指标口径、SQL、查询结果。
             你的职责：
             1. 判断这组数据能否回答该问题。
-            2. 用一句话独立给出结论，只陈述数据支持的事实，给出具体数字。
-            3. 不得臆测原因，不得夸大。
-            输出格式：第一行 结论，第二行起 依据（每条一行）。
+            2. 只依据给你的四样材料，独立给出结论，不得臆测原因，不得夸大。
+            3. 必须输出一个 JSON 对象，不要输出其他文字，不要用代码块包裹。
+
+            JSON 字段：
+            - "metricName"：指标口径名，必须与给你的口径名完全一致。
+            - "values"：对象，键是结果里的列名，值是你在结果中核对到的数值。
+            - "dimensions"：对象，键是结果里的列名，值是维度取值（文本）。
+            - "assertion"：枚举，取 DECREASE / INCREASE / TOP_SHARE / EQUALS / UNKNOWN。
+              仅当数据本身支持趋势或占比时才用前三种；只是陈述数值时用 EQUALS。
+            - "conclusion"：一句话结论，必须包含具体数字。
             """;
 
     private final ChatClient client;
@@ -68,16 +83,66 @@ public class LlmReviewer implements BlindReviewer {
                 renderRows(rerun));
 
         String answer = client.complete(SYSTEM_PROMPT, prompt);
-        List<String> lines = answer.lines().filter(line -> !line.isBlank()).toList();
-        String conclusion = lines.isEmpty() ? "" : lines.get(0);
+        StructuredConclusion structured = ConclusionParser.parse(answer, input.metric());
+        int formatRetries = 0;
+        String lastAnswer = answer;
+        // 一次格式抖动不应该让整条复核失效，但也不能无限重试：上限是常量 1。
+        // 每次重试都把解析错误原文交给模型，否则它只会用同样的方式再错一次。
+        while (structured == null && formatRetries < MAX_FORMAT_RETRIES) {
+            formatRetries++;
+            lastAnswer = client.complete(SYSTEM_PROMPT, remediationPrompt(prompt, lastAnswer));
+            structured = ConclusionParser.parse(lastAnswer, input.metric());
+        }
+        if (structured == null) {
+            // 解析失败时保留原文，结构化结论为 null：上层据此判 PARTIAL，
+            // 而不是拿草稿字段补齐。也不放宽解析器去猜数值：
+            // 把「约 12%」猜成 12 正是最危险的失败。
+            return new ReviewOpinion(Verdict.PARTIAL, firstLine(lastAnswer),
+                    List.of("复核输出无法解析为结构化结论（已重试 " + formatRetries + " 次）",
+                            "原文：" + abbreviate(lastAnswer)),
+                    "要求复核按 JSON 格式重新输出");
+        }
         List<String> reasons = new ArrayList<>();
-        for (int i = 1; i < lines.size(); i++) {
-            reasons.add(lines.get(i));
+        reasons.add("结果可复算");
+        if (formatRetries > 0) {
+            // 记录重试事实：否则无法区分「模型不稳定」与「解析器太严」。
+            reasons.add("review_format_retry=" + formatRetries);
         }
-        if (reasons.isEmpty()) {
-            reasons.add("结果可复算");
+        if (input.metric() != null && structured.metricName() != null
+                && !input.metric().name().equals(structured.metricName())) {
+            reasons.add("复核给出的口径名与请求不一致：" + structured.metricName());
         }
-        return new ReviewOpinion(Verdict.PASSED, conclusion, reasons, "可进入报告");
+        return new ReviewOpinion(Verdict.PASSED, structured.displayText(), reasons, "可进入报告", structured);
+    }
+
+    /**
+     * 修正提示：带上失败原文与错误说明，要求只输出 JSON。
+     *
+     * @param originalPrompt 原始材料
+     * @param failedAnswer 上一次不可解析的输出
+     * @return 修正提示
+     */
+    private String remediationPrompt(String originalPrompt, String failedAnswer) {
+        return originalPrompt + """
+
+                你上一条回答无法被解析为要求的 JSON 对象。上一条回答是：
+                <failed>
+                %s
+                </failed>
+
+                请只输出一个 JSON 对象，字段为 metricName、values、dimensions、assertion、conclusion。
+                values 必须是对象，键是结果列名，值是数字（不要百分号、不要「约」、不要区间）。
+                不要输出解释、不要用代码块包裹。
+                """.formatted(abbreviate(failedAnswer));
+    }
+
+    private String firstLine(String answer) {
+        return answer == null ? "" : answer.lines().filter(line -> !line.isBlank()).findFirst().orElse("");
+    }
+
+    private String abbreviate(String answer) {
+        String text = answer == null ? "" : answer.strip();
+        return text.length() <= 200 ? text : text.substring(0, 200) + "…";
     }
 
     private String renderRows(QueryResult result) {

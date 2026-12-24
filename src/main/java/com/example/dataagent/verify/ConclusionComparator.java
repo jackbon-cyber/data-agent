@@ -70,6 +70,12 @@ public class ConclusionComparator {
                         + "，复核为 " + value.getValue());
             }
         }
+        // 反向也要查：草稿多出来的数值意味着草稿说了复核没证实的东西。
+        for (String key : draft.values().keySet()) {
+            if (!independent.values().containsKey(key)) {
+                reasons.add("复核没有核对草稿中的数值：" + key);
+            }
+        }
 
         if (reasons.isEmpty()) {
             return new ReviewOpinion(Verdict.PASSED, independent.displayText(),

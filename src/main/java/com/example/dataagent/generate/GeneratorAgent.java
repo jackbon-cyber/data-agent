@@ -32,16 +32,29 @@ public class GeneratorAgent {
     }
 
     /**
+     * 只生成 SQL，不执行（默认租户）。
+     *
+     * @param question 原始提问
+     * @param intent 查询意图
+     * @param context 已装配的语义上下文
+     * @return SQL
+     */
+    public String generateSql(String question, QueryIntent intent, ContextPackage context) {
+        return generateSql(SemanticRegistry.DEFAULT_TENANT, question, intent, context);
+    }
+
+    /**
      * 只生成 SQL，不执行。
      *
+     * @param tenant 请求所属租户
      * @param question 原始提问
      * @param intent 查询意图
      * @param context 已装配的语义上下文
      * @return SQL
      * @throws IllegalArgumentException 指标未知时
      */
-    public String generateSql(String question, QueryIntent intent, ContextPackage context) {
-        MetricDefinition metric = resolveMetric(intent);
+    public String generateSql(String tenant, String question, QueryIntent intent, ContextPackage context) {
+        MetricDefinition metric = resolveMetric(tenant, intent);
         return sqlGenerator.generate(intent, metric);
     }
 
@@ -114,12 +127,12 @@ public class GeneratorAgent {
         return execute(question, sql, intent, context);
     }
 
-    private MetricDefinition resolveMetric(QueryIntent intent) {
+    private MetricDefinition resolveMetric(String tenant, QueryIntent intent) {
         if (intent.metric() == null) {
             return null;
         }
         // 未知指标必须报错：否则会退化成 select *，看起来有结果，其实口径全丢。
-        return registry.metric(intent.metric()).orElseThrow(() -> new IllegalArgumentException(
+        return registry.metric(tenant, intent.metric()).orElseThrow(() -> new IllegalArgumentException(
                 "未知指标：" + intent.metric()));
     }
 }

@@ -88,4 +88,32 @@ class ConclusionComparatorTest {
                 conclusion("m", "1.00", "d"), conclusion("m", "1.05", "d"), new BigDecimal("0.10"));
         assertEquals(Verdict.PASSED, loose.verdict());
     }
+
+    @Test
+    void extraDraftValueIsPartial() {
+        // 草稿多出一个复核没核对过的数值：不能说「复核没反对」就算通过。
+        StructuredConclusion draft = new StructuredConclusion("m",
+                Map.of("rate", new BigDecimal("0.12"), "count", new BigDecimal("120")),
+                Map.of(), AssertionType.EQUALS, "草稿");
+        StructuredConclusion independent = new StructuredConclusion("m",
+                Map.of("rate", new BigDecimal("0.12")), Map.of(), AssertionType.EQUALS, "复核");
+
+        ReviewOpinion opinion = comparator.compare(draft, independent);
+        assertEquals(Verdict.PARTIAL, opinion.verdict());
+        assertTrue(opinion.reasons().stream().anyMatch(r -> r.contains("count")), String.valueOf(opinion.reasons()));
+    }
+
+    @Test
+    void missingIndependentConclusionIsPartialNotPassed() {
+        // 复核没给出结构化结论时，绝不能因为「没发现矛盾」而判通过。
+        ReviewOpinion opinion = comparator.compare(conclusion("m", "1", "d"), null);
+        assertEquals(Verdict.PARTIAL, opinion.verdict());
+    }
+
+    @Test
+    void deprecatedTextComparisonStillWorks() {
+        // 旧签名的调用方不应编译失败。
+        ReviewOpinion legacy = new ReviewOpinion(Verdict.PASSED, "比率 0.12", java.util.List.of(), "可进入报告");
+        assertEquals(Verdict.PASSED, comparator.compare(legacy, "比率 0.12").verdict());
+    }
 }

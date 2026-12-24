@@ -39,12 +39,13 @@ public class LlmIntentResolver implements IntentResolver {
     }
 
     @Override
-    public ResolvedIntent resolve(String question, QueryIntent explicit) {
+    public ResolvedIntent resolve(String tenant, String question, QueryIntent explicit) {
         StringBuilder prompt = new StringBuilder();
         prompt.append("提问：").append(question).append('\n');
-        prompt.append("可用指标：").append(registry.metricNames()).append('\n');
-        for (String object : registry.objectNames()) {
-            prompt.append("表 ").append(object).append(" 的列：").append(registry.columns(object)).append('\n');
+        prompt.append("可用指标：").append(registry.metricNames(tenant)).append('\n');
+        for (String object : registry.objectNames(tenant)) {
+            prompt.append("表 ").append(object).append(" 的列：").append(registry.columns(tenant, object))
+                    .append('\n');
         }
         if (explicit != null) {
             prompt.append("调用方已给参数（可作为参考）：").append(explicit).append('\n');
@@ -67,7 +68,7 @@ public class LlmIntentResolver implements IntentResolver {
         if (table == null && explicit != null) {
             table = explicit.table();
         }
-        List<String> columns = table == null ? List.of() : registry.columns(table);
+        List<String> columns = table == null ? List.of() : registry.columns(tenant, table);
         return new ResolvedIntent(new QueryIntent(metric, table, dimension, filters, columns), IntentSource.LLM);
     }
 

@@ -73,9 +73,16 @@ $env:LLM_MODEL   = "qwen3.6-plus"
 | 状态 | 含义 | 处理 |
 |---|---|---|
 | 200 | 正常 | - |
-| 400 | 请求有误（例如未知指标） | 看 `error` 字段，修正指标名 |
+| 400 | 请求有误（例如未知指标、非法 JSON、租户缺失） | 看 `error` 字段，修正指标名或请求体 |
 | 401 | 未授权 | 检查 `Authorization: Bearer <令牌>` |
 | 405 | 方法不对 | 分析接口只接受 POST |
+| 413 | 请求体过大 | 减小请求体，上限见 `MAX_REQUEST_BYTES` |
+| 429 | 超出限流 | 按 `Retry-After` 稍后重试，额度见 `RATE_LIMIT_PER_MINUTE` |
+| 500 | 服务内部错误 | 用响应里的 `requestId` 去审计日志定位；错误细节只留在服务端 |
+| 503 | 就绪探针发现依赖不可用 | 只在 `/ready` 出现：检查响应里的 `checks` 看是数据库还是本体 |
+
+排查顺序建议：先看 `/healthz`（进程是否活着），再看 `/ready`（依赖是否可用），
+然后看 `/metrics`（哪个状态码在涨），最后用 `requestId` 或 trace ID 去审计日志里找具体请求。
 
 ## 三、规则审批
 
@@ -177,7 +184,11 @@ node node_modules\@playwright\test\cli.js test
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | 启动即退出，提示没有令牌 | 未配置 `API_TOKEN( S )` | 配置令牌 |
+| 启动即退出，提示某个变量必须是整数 | 该环境变量为空以外的非法值 | 按消息里的变量名修正 |
 | 401 | 令牌错误或缺少 Bearer 前缀 | 检查请求头 |
-| 400 未知指标 | 指标名不在语义底座里 | `GET /api/ontology` 查看可用指标 |
+| 400 未知指标 | 指标名不在该租户的语义底座里 | `GET /api/ontology`（带令牌）查看该租户可用指标 |
+| 413 | 请求体超过 `MAX_REQUEST_BYTES` | 减小请求体或调大上限 |
+| 500 | 服务内部错误 | 拿响应里的 `requestId` 去 `AUDIT_LOG_DIR` 里检索，服务端日志有堆栈 |
+| 停机时请求被截断 | `SHUTDOWN_GRACE_SECONDS` 小于在途请求耗时 | 调大宽限期，并让编排的 `terminationGracePeriodSeconds` 大于它 |
 | 启动失败，提示装载 TLS 失败 | 证书路径或口令错误 | 核对 `TLS_KEYSTORE` 与口令 |
 | 测试结果可疑地「全过」 | 增量编译用了旧 class | `mvn clean test` |
