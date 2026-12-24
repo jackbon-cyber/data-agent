@@ -52,6 +52,18 @@ class ApprovalLedgerTest {
     }
 
     @Test
+    void rejectingPendingPatchKeepsTraceabilityAndBlocksEffectiveness() {
+        PatchApprovalRecord submitted = ledger.submit("t1", "C4", "gate", "误判补丁");
+        PatchApprovalRecord rejected = ledger.reject(submitted.idempotencyKey(), "误判");
+
+        assertEquals(PatchStatus.REJECTED, rejected.status());
+        assertEquals("误判", rejected.reason());
+        assertTrue(ledger.effectiveDescriptions().isEmpty());
+        assertThrows(IllegalStateException.class,
+                () -> ledger.approve(submitted.idempotencyKey(), "approver-a"));
+    }
+
+    @Test
     void approvingUnknownPatchIsRejected() {
         assertThrows(IllegalArgumentException.class,
                 () -> ledger.approve(new PatchIdempotencyKey("t1", "MISSING", "gate"), "approver-a"));

@@ -16,6 +16,7 @@ public class ApprovalLedger {
 
     private static final String EVENT_SUBMITTED = "PENDING";
     private static final String EVENT_APPROVED_PREFIX = "APPROVED:";
+    private static final String EVENT_REJECTED_PREFIX = "REJECTED:";
     private static final String EVENT_REVOKED_PREFIX = "REVOKED:";
 
     private final Map<String, PatchApprovalRecord> byKey = new LinkedHashMap<>();
@@ -61,6 +62,30 @@ public class ApprovalLedger {
         PatchApprovalRecord updated = new PatchApprovalRecord(
                 key, record.description(), PatchStatus.APPROVED, reviewer.trim(), "",
                 append(record.history(), EVENT_APPROVED_PREFIX + reviewer.trim()));
+        byKey.put(key.asText(), updated);
+        return updated;
+    }
+
+    /**
+     * 拒绝一条待审补丁，拒绝后不进入生效集合且保留追溯。
+     *
+     * @param key 幂等键
+     * @param reason 拒绝原因；不可为空
+     * @return 更新后的记录
+     * @throws IllegalArgumentException 补丁不存在或原因为空
+     * @throws IllegalStateException 非待审状态不可拒绝
+     */
+    public PatchApprovalRecord reject(PatchIdempotencyKey key, String reason) {
+        if (reason == null || reason.isBlank()) {
+            throw new IllegalArgumentException("拒绝原因不能为空");
+        }
+        PatchApprovalRecord record = require(key);
+        if (record.status() != PatchStatus.PENDING) {
+            throw new IllegalStateException("只有待审补丁可以拒绝，当前状态：" + record.status());
+        }
+        PatchApprovalRecord updated = new PatchApprovalRecord(
+                key, record.description(), PatchStatus.REJECTED, record.reviewer(), reason.trim(),
+                append(record.history(), EVENT_REJECTED_PREFIX + reason.trim()));
         byKey.put(key.asText(), updated);
         return updated;
     }

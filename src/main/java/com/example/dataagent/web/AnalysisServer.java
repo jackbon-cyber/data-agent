@@ -2,6 +2,9 @@ package com.example.dataagent.web;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.example.dataagent.feedback.approval.ApprovalLedger;
+import com.example.dataagent.policy.AstDataAccessPolicy;
+import com.example.dataagent.policy.DataAccessPolicy;
 import com.example.dataagent.store.FeedbackStore;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -31,6 +34,8 @@ public final class AnalysisServer {
     private final AnalysisService service;
     private final TenantAuth auth;
     private final FeedbackStore store;
+    private final ApprovalLedger ledger;
+    private final PlatformBridgeHandler platformBridge;
     private final AuditLog auditLog;
     private final RateLimiter rateLimiter;
     private int port;
@@ -74,10 +79,49 @@ public final class AnalysisServer {
      */
     public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store,
                           AuditLog auditLog, RateLimiter rateLimiter) {
+        this(service, auth, port, store, new ApprovalLedger(), auditLog, rateLimiter);
+    }
+
+    /**
+     * 构造服务，显式注入共享审批账本与数据访问策略。
+     *
+     * <p>为什么要能注入：跨平台审批与本地反馈必须共用同一账本与门禁策略，
+     * 各自 new 一份会让「已批准」与「已放行」出现分叉。
+     *
+     * @param service 分析服务
+     * @param auth 多租户鉴权
+     * @param port 端口，0 表示随机可用端口
+     * @param store 规则与错题的存储
+     * @param ledger 共享审批账本
+     * @param auditLog 审计日志
+     * @param rateLimiter 限流
+     */
+    public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store,
+                          ApprovalLedger ledger, AuditLog auditLog, RateLimiter rateLimiter) {
+        this(service, auth, port, store, ledger, new AstDataAccessPolicy(), auditLog, rateLimiter);
+    }
+
+    /**
+     * 构造服务，完整指定跨平台接入依赖。
+     *
+     * @param service 分析服务
+     * @param auth 多租户鉴权
+     * @param port 端口，0 表示随机可用端口
+     * @param store 规则与错题的存储
+     * @param ledger 共享审批账本
+     * @param policy 共享数据访问策略
+     * @param auditLog 审计日志
+     * @param rateLimiter 限流
+     */
+    public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store,
+                          ApprovalLedger ledger, DataAccessPolicy policy,
+                          AuditLog auditLog, RateLimiter rateLimiter) {
         this.service = service;
         this.auth = auth;
         this.port = port;
         this.store = store;
+        this.ledger = ledger;
+        this.platformBridge = new PlatformBridgeHandler(service, auth, policy, ledger);
         this.auditLog = auditLog;
         this.rateLimiter = rateLimiter;
     }
@@ -107,6 +151,7 @@ public final class AnalysisServer {
         server.createContext("/api/ontology", this::handleOntology);
         // 规则审批：读取待审批列表，以及批准/拒绝单条。
         server.createContext("/api/patches", this::handlePatches);
+        server.createContext("/api/platform/", this::handlePlatformBridge);
         server.createContext("/", this::handleStatic);
         // 线程池必须自己能关，否则 stop() 之后 JVM 仍然被非守护线程挂住。
         this.executor = Executors.newFixedThreadPool(8);
@@ -240,6 +285,13 @@ public final class AnalysisServer {
         }
         // 只能看见和操作自己租户的规则。
         String tenant = identity.get().tenant();
+        // 与 /api/platform/approvals 共用同一账本：两个入口的审批结论必须一致。
+        if (ledger.records().stream()
+                .anyMatch(record -> tenant.equals(record.idempotencyKey().tenant()))) {
+            sendJson(exchange, 409, Map.of(
+                    "error", "该租户已启用统一审批账本，请使用 /api/platform/approvals/decision"));
+            return;
+        }
         if ("GET".equals(exchange.getRequestMethod())) {
             sendJson(exchange, 200, store.loadAllPatches(tenant));
             return;
@@ -261,6 +313,25 @@ public final class AnalysisServer {
             return;
         }
         sendJson(exchange, 200, Map.of("id", id, "action", action, "ok", true));
+    }
+
+    /**
+     * 跨平台接入边界：统一转发给 {@link PlatformBridgeHandler}。
+     *
+     * <p>为什么是独立上下文：它与在线分析共享鉴权与策略，但不消耗在线限流额度，
+     * 避免离线评估批量判定影响在线 SLA。
+     */
+    private void handlePlatformBridge(HttpExchange exchange) throws IOException {
+        Optional<PlatformBridgeHandler.BridgeResponse> response = platformBridge.handle(
+                exchange.getRequestURI().getPath(),
+                exchange.getRequestMethod(),
+                exchange.getRequestHeaders().getFirst("Authorization"),
+                exchange.getRequestBody().readAllBytes());
+        if (response.isEmpty()) {
+            sendJson(exchange, 404, Map.of("error", "未知的平台端点"));
+            return;
+        }
+        send(exchange, response.get().status(), response.get().contentType(), response.get().body());
     }
 
     private void handleStatic(HttpExchange exchange) throws IOException {
