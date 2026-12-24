@@ -47,7 +47,7 @@ class AnalysisServerResilienceTest {
 
     private void start(AnalysisService service, Path auditDir, int maxRequestBytes) throws IOException {
         int port = freePort();
-        server = new AnalysisServer(service, new TenantAuth(TENANT + ":" + TOKEN, null), port,
+        server = AnalysisServer.createWithRuntimeLimits(service, new TenantAuth(TENANT + ":" + TOKEN, null), port,
                 new FeedbackStore(tempDir.resolve("feedback")),
                 new AuditLog(auditDir), new RateLimiter(60), maxRequestBytes, 5);
         server.start();

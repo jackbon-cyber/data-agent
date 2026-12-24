@@ -71,7 +71,7 @@ class RealBackendE2ETest {
 
         int port = freePort();
         auditLog = new com.example.dataagent.web.AuditLog(tempDir.resolve("audit"));
-        server = new AnalysisServer(
+        server = AnalysisServer.create(
                 service, new TenantAuth(E2E_TENANT + ":" + TOKEN, null), port,
                 new FeedbackStore(tempDir.resolve("feedback")), auditLog,
                 new com.example.dataagent.web.RateLimiter(1000));

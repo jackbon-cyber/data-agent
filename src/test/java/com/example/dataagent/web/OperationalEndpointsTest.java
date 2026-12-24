@@ -32,7 +32,7 @@ class OperationalEndpointsTest {
 
     private void start(SemanticRegistry registry, QueryExecutor executor) throws Exception {
         AnalysisService service = new AnalysisService(registry, executor);
-        server = new AnalysisServer(service, new TenantAuth("acme:acme-token", null), 0,
+        server = AnalysisServer.create(service, new TenantAuth("acme:acme-token", null), 0,
                 new FeedbackStore(workDir.resolve("feedback")),
                 new AuditLog(workDir.resolve("audit")),
                 new RateLimiter(100));

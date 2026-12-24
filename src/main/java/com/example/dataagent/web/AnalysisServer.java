@@ -62,20 +62,25 @@ public final class AnalysisServer {
     }
 
     /**
-     * 构造服务。
+     * 默认装配：审计目录 target/audit、限流 60/分钟、持久化账本与默认策略。
+     *
+     * <p>为什么单独提供：测试与本地运行不需要逐个拼装依赖，但绝不能绕过
+     * RuntimeConfiguration 的生产装配（见 main）——共享 Redis 等由工厂方法的另一重载承接。
      *
      * @param service 分析服务
      * @param auth 多租户鉴权
-     * @param port 端口
+     * @param port 端口，0 表示随机可用端口
      * @param store 规则与错题的存储
+     * @return 已装配的服务（未启动）
      */
-    public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store) {
-        this(service, auth, port, store, new AuditLog(java.nio.file.Path.of("target/audit")),
-                new RateLimiter(60));
+    public static AnalysisServer createDefault(AnalysisService service, TenantAuth auth,
+                                               int port, FeedbackStore store) {
+        return create(service, auth, port, store,
+                new AuditLog(java.nio.file.Path.of("target/audit")), new RateLimiter(60));
     }
 
     /**
-     * 构造服务，显式给出审计与限流（默认请求体上限与停机宽限期）。
+     * 显式给出审计与限流，其余取默认装配（持久化账本、默认策略、默认运行参数）。
      *
      * @param service 分析服务
      * @param auth 多租户鉴权
@@ -83,84 +88,73 @@ public final class AnalysisServer {
      * @param store 规则与错题的存储
      * @param auditLog 审计日志
      * @param rateLimiter 限流
+     * @return 已装配的服务（未启动）
      */
-    public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store,
-                          AuditLog auditLog, RateLimiter rateLimiter) {
-        // 默认装配持久化账本：与错题/规则共用同一 FEEDBACK_DB，重启后审批结论不回退。
-        this(service, auth, port, store, new ApprovalLedger(store), new AstDataAccessPolicy(),
+    public static AnalysisServer create(AnalysisService service, TenantAuth auth,
+                                        int port, FeedbackStore store,
+                                        AuditLog auditLog, RateLimiter rateLimiter) {
+        return createWithRuntimeLimits(service, auth, port, store, auditLog, rateLimiter,
+                RuntimeConfiguration.DEFAULT_MAX_REQUEST_BYTES,
+                RuntimeConfiguration.DEFAULT_SHUTDOWN_GRACE_SECONDS);
+    }
+
+    /**
+     * 显式注入共享审批账本（跨平台审批与本地反馈必须共用同一实例，否则结论分叉），
+     * 策略与运行参数取默认值。
+     *
+     * @param service 分析服务
+     * @param auth 多租户鉴权
+     * @param port 端口，0 表示随机可用端口
+     * @param store 规则与错题的存储
+     * @param ledger 共享审批账本
+     * @param auditLog 审计日志
+     * @param rateLimiter 限流
+     * @return 已装配的服务（未启动）
+     */
+    public static AnalysisServer createWithSharedLedger(AnalysisService service, TenantAuth auth,
+                                                        int port, FeedbackStore store,
+                                                        ApprovalLedger ledger,
+                                                        AuditLog auditLog, RateLimiter rateLimiter) {
+        return new AnalysisServer(service, auth, port, store, ledger, new AstDataAccessPolicy(),
                 auditLog, rateLimiter,
                 RuntimeConfiguration.DEFAULT_MAX_REQUEST_BYTES,
                 RuntimeConfiguration.DEFAULT_SHUTDOWN_GRACE_SECONDS);
     }
 
     /**
-     * 构造服务，显式注入共享审批账本与数据访问策略，并给出全部运行参数。
+     * 显式给出运行时限制，账本与策略取默认装配。
      *
-     * <p>为什么要能注入：跨平台审批与本地反馈必须共用同一账本与门禁策略，
-     * 各自 new 一份会让「已批准」与「已放行」出现分叉。
-     *
-     * @param service 分析服务
-     * @param auth 多租户鉴权
-     * @param port 端口，0 表示随机可用端口
-     * @param store 规则与错题的存储
-     * @param ledger 共享审批账本
-     * @param auditLog 审计日志
-     * @param rateLimiter 限流
-     */
-    public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store,
-                          ApprovalLedger ledger, AuditLog auditLog, RateLimiter rateLimiter) {
-        this(service, auth, port, store, ledger, new AstDataAccessPolicy(), auditLog, rateLimiter);
-    }
-
-    /**
-     * 构造服务，完整指定跨平台接入依赖与运行参数时的委托入口（运行参数取默认值）。
+     * <p>唯一创建默认持久化账本的地方：与错题/规则共用同一 FEEDBACK_DB，
+     * 重启后审批结论不回退。生产入口 main 只走此工厂，不再直接 new。
      *
      * @param service 分析服务
      * @param auth 多租户鉴权
      * @param port 端口，0 表示随机可用端口
      * @param store 规则与错题的存储
-     * @param ledger 共享审批账本
-     * @param policy 共享数据访问策略
-     * @param auditLog 审计日志
-     * @param rateLimiter 限流
-     */
-    public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store,
-                          ApprovalLedger ledger, DataAccessPolicy policy,
-                          AuditLog auditLog, RateLimiter rateLimiter) {
-        this(service, auth, port, store, ledger, policy, auditLog, rateLimiter,
-                RuntimeConfiguration.DEFAULT_MAX_REQUEST_BYTES,
-                RuntimeConfiguration.DEFAULT_SHUTDOWN_GRACE_SECONDS);
-    }
-
-    /**
-     * 构造服务，显式给出全部运行参数（账本与策略取默认装配）。
-     *
      * @param auditLog 审计日志
      * @param rateLimiter 限流
      * @param maxRequestBytes 请求体最大字节数
      * @param shutdownGraceSeconds 停机宽限秒数
+     * @return 已装配的服务（未启动）
      */
-    public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store,
-                          AuditLog auditLog, RateLimiter rateLimiter,
-                          int maxRequestBytes, int shutdownGraceSeconds) {
-        this(service, auth, port, store, new ApprovalLedger(store), new AstDataAccessPolicy(),
-                auditLog, rateLimiter, maxRequestBytes, shutdownGraceSeconds);
+    public static AnalysisServer createWithRuntimeLimits(AnalysisService service, TenantAuth auth,
+                                                         int port, FeedbackStore store,
+                                                         AuditLog auditLog, RateLimiter rateLimiter,
+                                                         int maxRequestBytes, int shutdownGraceSeconds) {
+        return new AnalysisServer(service, auth, port, store, new ApprovalLedger(store),
+                new AstDataAccessPolicy(), auditLog, rateLimiter,
+                maxRequestBytes, shutdownGraceSeconds);
     }
 
     /**
-     * 构造服务，完整指定全部依赖（主构造器）。
-     *
-     * @param ledger 共享审批账本
-     * @param policy 共享数据访问策略
-     * @param auditLog 审计日志
-     * @param rateLimiter 限流
-     * @param maxRequestBytes 请求体最大字节数
-     * @param shutdownGraceSeconds 停机宽限秒数
+     * 唯一主构造器：字段全部在此定值，其余入口一律经工厂方法委托到这里，
+     * 避免多构造器排列组合导致的误匹配与 Javadoc/签名漂移。
+     * 平台桥与本地补丁接口共用同一 ledger 与 policy 实例，这是审批结论一致的前提。
      */
-    public AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store,
-                          ApprovalLedger ledger, DataAccessPolicy policy,
-                          AuditLog auditLog, RateLimiter rateLimiter,
-                          int maxRequestBytes, int shutdownGraceSeconds) {
+    private AnalysisServer(AnalysisService service, TenantAuth auth, int port, FeedbackStore store,
+                           ApprovalLedger ledger, DataAccessPolicy policy,
+                           AuditLog auditLog, RateLimiter rateLimiter,
+                           int maxRequestBytes, int shutdownGraceSeconds) {
         this.service = service;
         this.auth = auth;
         this.port = port;
@@ -175,11 +169,16 @@ public final class AnalysisServer {
         this.shutdownGraceSeconds = shutdownGraceSeconds;
     }
 
+    /** 共享审批账本（包内可见，供测试断言桥与本地接口共用同一实例）。 */
+    ApprovalLedger ledger() {
+        return ledger;
+    }
+
     /**
      * 注入指标与采样率。
      *
-     * <p>为什么用链式设置而不是再加一个构造器：构造器已有三档，
-     * 再加参数会让每个调用点都要写一长串默认值。
+     * <p>为什么用链式设置而不是再加一个构造器：可观测组件在装配完成后才齐全
+     * （限流器需与指标共享实例），用链式注入避免把采样率塞进工厂签名。
      *
      * @param metrics 指标；与限流器共享同一个实例才能看到存储故障
      * @param tracingSampleRate 追踪采样率 0..1
@@ -297,7 +296,7 @@ public final class AnalysisServer {
         System.out.println("限流：" + configuration.rateLimitPerMinute() + " 次/分钟/租户，后端 "
                 + configuration.rateLimitBackend() + "，审计目录：" + configuration.auditLogDirectory()
                 + "（留存 " + configuration.auditLogRetentionDays() + " 天）");
-        AnalysisServer server = new AnalysisServer(service, auth, 8080,
+        AnalysisServer server = AnalysisServer.createWithRuntimeLimits(service, auth, 8080,
                 new FeedbackStore(java.nio.file.Path.of(feedbackPath)),
                 auditLog,
                 new RateLimiter(configuration.rateLimitPerMinute(), rateLimitStore, metrics),

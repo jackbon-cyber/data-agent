@@ -46,7 +46,7 @@ class RequestObservabilityTest {
         AnalysisService service = new AnalysisService(registry, new QueryExecutor(DemoData.create()));
         TenantAuth auth = new TenantAuth("acme:" + TOKEN + ",globex:globex-token", null);
         FeedbackStore store = new FeedbackStore(auditDir.resolve("feedback"));
-        server = new AnalysisServer(service, auth, 0, store, new AuditLog(auditDir), new RateLimiter(permitsPerMinute));
+        server = AnalysisServer.create(service, auth, 0, store, new AuditLog(auditDir), new RateLimiter(permitsPerMinute));
         server.start();
         port = server.port();
     }

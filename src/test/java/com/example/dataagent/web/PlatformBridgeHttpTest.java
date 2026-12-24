@@ -1,6 +1,7 @@
 package com.example.dataagent.web;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.example.dataagent.demo.DemoData;
@@ -52,7 +53,7 @@ class PlatformBridgeHttpTest {
         ledger = new ApprovalLedger();
         int port = freePort();
         // 审批账本与跨平台边界共用同一实例，保证「批准即生效」。
-        server = new AnalysisServer(
+        server = AnalysisServer.createWithSharedLedger(
                 service, new TenantAuth("tenant-a:" + TOKEN, null), port,
                 new FeedbackStore(tempDir.resolve("feedback")), ledger,
                 new AuditLog(tempDir.resolve("audit")), new RateLimiter(60));
@@ -64,6 +65,12 @@ class PlatformBridgeHttpTest {
     @AfterEach
     void stopServer() {
         server.stop();
+    }
+
+    @Test
+    void sharedLedgerInstanceIsUsedByServer() {
+        // 平台桥与本地补丁接口必须读到同一个账本实例，否则「已批准」与「已放行」分叉。
+        assertSame(ledger, server.ledger());
     }
 
     private static int freePort() throws IOException {

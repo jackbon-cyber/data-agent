@@ -50,7 +50,7 @@ class HttpApiTest {
         AnalysisService service =
                 new AnalysisService(registry, executor, new IndependentReviewer(executor));
         int port = freePort();
-        server = new AnalysisServer(
+        server = AnalysisServer.createDefault(
                 service, new TenantAuth(TENANT + ":" + TOKEN, null), port,
                 new FeedbackStore(tempDir.resolve("feedback")));
         server.start();
