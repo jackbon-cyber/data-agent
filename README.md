@@ -117,6 +117,18 @@ java -cp "target/classes;$(Get-Content cp.txt)" com.example.dataagent.eval.Basel
 返回 SQL、结果、门禁结论、复核判定与 `trusted`（仅当门禁与复核都放行时为 `true`）。
 每个响应都带 `X-Request-Id`，可用于在审计日志里定位这次调用。
 
+跨平台桥接（供 agent-platform / agentos-platform 按租户令牌调用）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST/GET | `/api/platform/approvals` | 提交审批（幂等）/ 列出本租户审批记录 |
+| POST | `/api/platform/approvals/decision` | 批准（`approve`）/ 拒绝（`reject`）/ 撤销（`revoke`） |
+
+审批账本默认持久化到 `FEEDBACK_DB` 的 `approval_record` 表（幂等键主键，与错题/规则共用同一 H2 库）：
+状态变更先落库再更新内存，进程重启后已批准记录、`history` 追溯链与生效集合完整恢复。
+`AnalysisServer` 装配统一经工厂方法（`createDefault` / `create` / `createWithSharedLedger` /
+`createWithRuntimeLimits`），平台桥与本地补丁接口共用同一账本与策略实例。
+
 未知指标返回 `400` 并说明原因，不会退化成 `select *`。
 请求体超限返回 `413`，超限流返回 `429`（带 `Retry-After`），未预期错误返回 `500`（含 `requestId`，不含堆栈）。
 
@@ -136,7 +148,7 @@ java -cp "target/classes;$(Get-Content cp.txt)" com.example.dataagent.eval.Basel
 - `docs/adr/`：架构决策
 - `GLOSSARY.md`：术语
 
-规格与变更记录见本仓库 `openspec/`（变更已归档至 `openspec/changes/archive/`，主规格 14 个能力）。
+规格与变更记录见本仓库 `openspec/`（变更已归档至 `openspec/changes/archive/`，主规格 16 个能力）。
 
 ## 启动类
 

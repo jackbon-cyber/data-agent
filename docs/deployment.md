@@ -36,7 +36,7 @@ Linux / macOS 用 `:` 作 classpath 分隔符。
 | `LLM_MODEL` | 否 | 模型名 |
 | `DB_KIND` | 否 | `H2`（默认）/ `POSTGRESQL` / `MYSQL` |
 | `DB_URL` / `DB_USER` / `DB_PASSWORD` | 否 | 数据库连接 |
-| `FEEDBACK_DB` | 否 | 错题与规则的落盘目录 |
+| `FEEDBACK_DB` | 否 | 错题、规则补充与审批账本（`approval_record` 表）的落盘目录；审批记录跨重启恢复 |
 | `QUERY_TIMEOUT_SECONDS` | 否 | 单条查询超时秒数，默认 30 |
 | `QUERY_MAX_ROWS` | 否 | 单条查询最大行数，默认 1000；超过即被门禁判失败 |
 | `RATE_LIMIT_PER_MINUTE` | 否 | 每租户每分钟请求上限，默认 60 |
